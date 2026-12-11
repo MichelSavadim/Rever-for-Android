@@ -41,6 +41,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.View
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -48,6 +49,7 @@ import android.widget.ScrollView
 import android.widget.HorizontalScrollView
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
@@ -777,6 +779,9 @@ class MainActivity : Activity() {
         }
         content.addView(heading)
         if (left) {
+            content.addView(button("Capítulos") { showChapters() }.apply {
+                isEnabled = activeBook != null
+            })
             content.addView(button("Adicionar PDF") { closePanel(); choosePdf() })
             val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             for (book in loadBooks()) {
@@ -2339,6 +2344,57 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("Cancelar", null)
             .show()
+    }
+
+    private fun showChapters() {
+        val book = activeBook ?: return
+        val token = bookLoadToken
+        closePanel()
+        val theme = if (darkMode()) android.R.style.Theme_Material_Dialog_Alert
+            else android.R.style.Theme_Material_Light_Dialog_Alert
+        val builder = AlertDialog.Builder(this, theme).setTitle("Capítulos")
+        val status = TextView(builder.context).apply {
+            text = "Carregando capítulos…"
+            textSize = 16f
+            setPadding(dp(24), dp(16), dp(24), dp(16))
+        }
+        val list = ListView(builder.context).apply { visibility = View.GONE }
+        val content = FrameLayout(builder.context).apply {
+            addView(status, FrameLayout.LayoutParams(-1, -2))
+            addView(list, FrameLayout.LayoutParams(-1, -2))
+        }
+        val dialog = builder.setView(content).setNegativeButton("Fechar", null).show()
+        io.execute {
+            val chapters = try {
+                PdfChapters.read(applicationContext, book.pdf)
+            } catch (error: Exception) {
+                android.util.Log.w("ReverChapters", "Falha ao ler os capítulos do PDF", error)
+                null
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
+                if (token != bookLoadToken || screenMode != "reader") {
+                    dialog.dismiss()
+                    return@runOnUiThread
+                }
+                if (chapters.isNullOrEmpty()) {
+                    status.text = if (chapters == null) "Não foi possível ler os capítulos deste PDF."
+                        else "Este PDF não tem capítulos no sumário interno."
+                    return@runOnUiThread
+                }
+                val labels = chapters.map { chapter ->
+                    val indent = "\u00a0\u00a0".repeat(chapter.depth.coerceAtMost(6))
+                    "$indent${chapter.title}\n${indent}Página ${chapter.page}"
+                }
+                list.adapter = ArrayAdapter(builder.context, android.R.layout.simple_list_item_1, labels)
+                list.setOnItemClickListener { _, _, position, _ ->
+                    dialog.dismiss()
+                    if (token == bookLoadToken && screenMode == "reader") viewer.showPage(chapters[position].page)
+                }
+                status.visibility = View.GONE
+                list.visibility = View.VISIBLE
+            }
+        }
     }
 
     private fun promptPageAudio() {

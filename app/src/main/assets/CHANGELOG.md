@@ -1,3 +1,7 @@
+Rever para Android 1.1.6
+
+• Capítulos é a primeira opção do painel esquerdo. A lista mostra os títulos e as páginas iniciais do sumário interno do PDF. Toque em um capítulo para ir até ele.
+
 Rever para Android 1.1.4
 
 • Ajustes internos para sincronização privada entre dispositivos.

@@ -16,6 +16,8 @@ Se houver categorias, a faixa horizontal abaixo do título da biblioteca permite
 
 ## Leitura e áudio
 
+Abra o painel esquerdo e toque em **Capítulos** para ver os títulos e as páginas iniciais do sumário interno do PDF. Toque em um capítulo para ir à página correspondente. A lista depende dos marcadores incorporados ao arquivo.
+
 Deslize o PDF para ler, use pinça para ampliar e toque em um parágrafo para selecioná-lo. A cápsula lateral permite digitar uma página; a bolinha ao lado pode ser arrastada para percorrer o livro. O controle desaparece após alguns segundos sem movimento.
 
 Depois de selecionar um parágrafo, abra o painel direito e toque em **Exceção** para excluí-lo da narração. É possível incluir também os trechos que contenham o mesmo texto ou apareçam na mesma posição das páginas. Em **Lista de Exceções**, o X libera um parágrafo específico.
