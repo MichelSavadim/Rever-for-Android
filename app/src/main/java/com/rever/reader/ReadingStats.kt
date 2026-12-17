@@ -142,6 +142,17 @@ class ReadingStats(context: Context) {
         Snapshot(readingMs, narrationMs, started, completed, pages)
     }
 
+    internal fun libraryProgress(): Map<String, BookProgress> = synchronized(fileLock) {
+        val books = read().optJSONObject("books") ?: return@synchronized emptyMap()
+        books.keys().asSequence().mapNotNull { id ->
+            books.optJSONObject(id)?.let { entry ->
+                id to BookProgress(bits(entry.optString("pages")).cardinality(), entry.optBoolean("completed"))
+            }
+        }.toMap()
+    }
+
+    internal data class BookProgress(val pagesRead: Int, val completed: Boolean)
+
     data class Snapshot(val readingMs: Long, val narrationMs: Long,
         val started: Int, val completed: Int, val pagesRead: Int)
 }

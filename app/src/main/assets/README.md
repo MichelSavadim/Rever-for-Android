@@ -16,7 +16,11 @@ Se houver categorias, a faixa horizontal abaixo do título da biblioteca permite
 
 ## Leitura e áudio
 
-Abra o painel esquerdo e toque em **Capítulos** para ver os títulos e as páginas iniciais do sumário interno do PDF. Toque em um capítulo para ir à página correspondente. A lista depende dos marcadores incorporados ao arquivo.
+Toque no ícone de menu para abrir o painel esquerdo com busca, capas e progresso de leitura. Para abrir a biblioteca completa, toque no ícone ao lado de **Biblioteca**.
+
+Deslize para a esquerda no leitor para abrir o painel direito. **Capítulos** mostra os títulos e as páginas iniciais disponíveis no sumário interno do PDF. Toque em um capítulo para ir à página correspondente. **Ferramentas** dá acesso às ações de áudio.
+
+Toque na lupa para pesquisar no PDF. Use as setas para ir à ocorrência anterior ou seguinte e toque no X para voltar ao leitor.
 
 Deslize o PDF para ler, use pinça para ampliar e toque em um parágrafo para selecioná-lo. A cápsula lateral permite digitar uma página; a bolinha ao lado pode ser arrastada para percorrer o livro. O controle desaparece após alguns segundos sem movimento.
 

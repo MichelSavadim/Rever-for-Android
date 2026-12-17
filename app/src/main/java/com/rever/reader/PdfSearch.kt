@@ -4,14 +4,15 @@ import android.graphics.RectF
 import android.util.JsonReader
 import java.io.File
 
-data class PdfSearchResult(val pages: List<Int>, val boxes: Map<Int, List<RectF>>)
+data class PdfSearchMatch(val page: Int, val boxes: List<RectF>)
+data class PdfSearchResult(val matches: List<PdfSearchMatch>, val boxes: Map<Int, List<RectF>>)
 
 /** Reads glyphs one paragraph at a time so a large book never occupies the heap twice. */
 object PdfSearch {
     fun find(file: File, query: String, mayContinue: () -> Boolean): PdfSearchResult {
         val term = query.trim().replace(Regex("\\s+"), " ")
         if (term.isEmpty() || !file.isFile) return PdfSearchResult(emptyList(), emptyMap())
-        val pages = mutableListOf<Int>()
+        val occurrences = mutableListOf<PdfSearchMatch>()
         val boxes = mutableMapOf<Int, MutableList<RectF>>()
         JsonReader(file.reader(Charsets.UTF_8).buffered()).use { reader ->
             reader.beginArray()
@@ -47,14 +48,14 @@ object PdfSearch {
                 if (glyphs.isNotEmpty() && text.contains(term, ignoreCase = true)) {
                     val matches = Paragraph(page, 0, text, RectF(), rawText.ifEmpty { text }, glyphs)
                         .matchBoxes(term)
-                    if (matches.isNotEmpty()) {
-                        pages.add(page)
-                        boxes.getOrPut(page) { mutableListOf() }.addAll(matches)
+                    for (match in matches) {
+                        occurrences.add(PdfSearchMatch(page, match))
+                        boxes.getOrPut(page) { mutableListOf() }.addAll(match)
                     }
                 }
             }
             reader.endArray()
         }
-        return PdfSearchResult(pages, boxes)
+        return PdfSearchResult(occurrences, boxes)
     }
 }

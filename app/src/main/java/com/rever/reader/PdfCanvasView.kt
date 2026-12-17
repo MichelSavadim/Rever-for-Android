@@ -26,15 +26,17 @@ import kotlin.math.sqrt
 
 /** Continuous PDF pages with pinch zoom and lazy bitmap rendering. */
 class PdfCanvasView(context: Context) : View(context) {
-    private val background = Paint().apply { color = Color.rgb(231, 234, 239) }
-    private val paper = Paint().apply { color = Color.WHITE }
+    private val background = Paint().apply { color = 0xFFEFE7D4.toInt() }
+    private val paper = Paint().apply { color = ReaderStyle.paper }
     // White page pixels reveal the marker below; dark glyphs keep their original ink color.
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { blendMode = BlendMode.MULTIPLY }
     private val highlightPaint = Paint().apply {
         color = 0x69FFD700
         blendMode = BlendMode.MULTIPLY
     }
-    private val searchPaint = Paint().apply { color = 0x66FF9800 }
+    private val searchPaint = Paint().apply { color = 0x59FFC04D }
+    private val activeSearchPaint = Paint().apply { color = 0x79F4A329 }
+    private var activeSearchMatch: PdfSearchMatch? = null
     private val cache = object : LruCache<Int, Bitmap>(24 * 1024 * 1024) {
         override fun sizeOf(key: Int, value: Bitmap): Int = value.byteCount
         override fun entryRemoved(evicted: Boolean, key: Int, oldValue: Bitmap, newValue: Bitmap?) {
@@ -55,8 +57,8 @@ class PdfCanvasView(context: Context) : View(context) {
     private var zoom = 1f
     private var lastScaleFocusX = 0f
     private var lastScaleFocusY = 0f
-    private val margin = 16f * resources.displayMetrics.density
-    private val gap = 14f * resources.displayMetrics.density
+    private val margin = 4f * resources.displayMetrics.density
+    private val gap = 8f * resources.displayMetrics.density
     var onPageTap: ((page: Int, x: Float, y: Float) -> Unit)? = null
     var onVisiblePageChanged: ((page: Int) -> Unit)? = null
     var onViewportMoved: (() -> Unit)? = null
@@ -238,11 +240,17 @@ class PdfCanvasView(context: Context) : View(context) {
 
     fun setSearchBoxes(boxes: Map<Int, List<RectF>>) {
         searchBoxes = boxes
+        activeSearchMatch = null
+        invalidate()
+    }
+
+    fun setActiveSearchMatch(match: PdfSearchMatch?) {
+        activeSearchMatch = match
         invalidate()
     }
 
     fun setDarkMode(enabled: Boolean) {
-        background.color = if (enabled) 0xFF121922.toInt() else Color.rgb(231, 234, 239)
+        background.color = if (enabled) 0xFF121922.toInt() else 0xFFEFE7D4.toInt()
         invalidate()
     }
 
@@ -322,6 +330,15 @@ class PdfCanvasView(context: Context) : View(context) {
                         left + box.right * pageWidth / size.first,
                         y + box.bottom * pageHeight / size.second,
                         searchPaint
+                    )
+                }
+                activeSearchMatch?.takeIf { it.page == index + 1 }?.boxes?.forEach { box ->
+                    canvas.drawRect(
+                        left + box.left * pageWidth / size.first,
+                        y + box.top * pageHeight / size.second,
+                        left + box.right * pageWidth / size.first,
+                        y + box.bottom * pageHeight / size.second,
+                        activeSearchPaint
                     )
                 }
             }

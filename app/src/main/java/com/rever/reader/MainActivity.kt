@@ -41,7 +41,11 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.View
-import android.widget.ArrayAdapter
+import android.widget.BaseAdapter
+import android.widget.ImageButton
+import android.widget.SeekBar
+import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -177,12 +181,24 @@ class MainActivity : Activity() {
     private lateinit var page: TextView
     private lateinit var pageControls: LinearLayout
     private lateinit var playerBar: LinearLayout
-    private lateinit var playButton: Button
+    private val readerStyle by lazy { ReaderStyle(this) }
+    private lateinit var playButton: ImageButton
+    private lateinit var audioProgress: SeekBar
+    private lateinit var audioDetails: LinearLayout
+    private lateinit var playbackOptions: LinearLayout
+    private lateinit var chapterSubtitle: TextView
+    private lateinit var pageFooter: TextView
+    private lateinit var readerToolbar: LinearLayout
+    private var scrubbingAudio = false
+    private var audioProgressTotal = 0L
+    private var outline: Result<List<PdfChapter>>? = null
+    private val outlineWorker = Executors.newSingleThreadExecutor()
+    private var outlineTask: java.util.concurrent.Future<*>? = null
+    private var refreshChapterPanel: (() -> Unit)? = null
     private lateinit var speedButton: Button
     private lateinit var audioTime: TextView
     private lateinit var searchRow: LinearLayout
     private lateinit var readerSearchInput: EditText
-    private lateinit var readerSearchStatus: TextView
     private lateinit var readerHeader: LinearLayout
     private var screenMode = "reader"
     private var settingsReturn = "library"
@@ -234,7 +250,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         backup.recoverIfNeeded()
         root = FrameLayout(this)
-        root.setBackgroundColor(backgroundColor())
+        root.setBackgroundColor(ReaderStyle.chrome)
         viewer = PdfCanvasView(this).apply {
             setDarkMode(darkMode())
             onVisiblePageChanged = { number ->
@@ -269,105 +285,19 @@ class MainActivity : Activity() {
                 }
             }
         }
-        root.addView(viewer, FrameLayout.LayoutParams(-1, -1).apply {
-            topMargin = dp(56)
-            bottomMargin = dp(94)
-        })
-
-        readerHeader = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(surfaceColor())
-            elevation = dp(3).toFloat()
-        }
-        searchRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            visibility = View.GONE
-        }
-        val searchInput = EditText(this).apply {
-            hint = "Pesquisar termo no PDF"
-            isSingleLine = true
-            setTextColor(textColor())
-            setHintTextColor(if (darkMode()) 0xFFB0BEC5.toInt() else Color.GRAY)
-        }
-        val searchStatus = TextView(this).apply { textSize = 12f; setTextColor(textColor()) }
-        readerSearchInput = searchInput
-        readerSearchStatus = searchStatus
-        var searchMatches: List<Int> = emptyList()
-        var searchIndex = -1
-        val moveMatch: (Int) -> Unit = { delta ->
-            if (searchMatches.isNotEmpty()) {
-                searchIndex = (searchIndex + delta + searchMatches.size) % searchMatches.size
-                val match = searchMatches[searchIndex]
-                viewer.showPage(match)
-                searchStatus.text = "${searchIndex + 1}/${searchMatches.size}"
-            }
-        }
-        fun updateReaderSearch(queryText: String) {
-            val query = queryText.trim()
-            val term = query.replace(Regex("\\s+"), " ")
-            searchActive = query.isNotEmpty()
-            searchIndex = -1
-            searchMatches = emptyList()
-            viewer.setSearchBoxes(emptyMap())
-            refreshHighlight()
-            if (term.isEmpty()) {
-                cancelSearch()
-                searchStatus.text = "0"
-                return
-            }
-            searchStatus.text = "Pesquisando…"
-            queueSearch(term) { result ->
-                if (searchRow.visibility != View.VISIBLE || searchInput.text.toString().trim() != query) return@queueSearch
-                if (result == null) {
-                    searchStatus.text = "Falha na pesquisa"
-                    return@queueSearch
-                }
-                searchMatches = result.pages
-                viewer.setSearchBoxes(result.boxes)
-                searchStatus.text = "${searchMatches.size}"
-                if (searchMatches.isNotEmpty()) moveMatch(1)
-            }
-        }
-        searchInput.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                updateReaderSearch(s?.toString().orEmpty())
-            }
-            override fun afterTextChanged(s: Editable?) {}
-        })
-        searchRow.addView(searchInput, LinearLayout.LayoutParams(0, dp(48), 1f))
-        searchRow.addView(searchStatus)
-        searchRow.addView(button("‹") { moveMatch(-1) })
-        searchRow.addView(button("›") { moveMatch(1) })
-        searchRow.addView(button("×") { toggleReaderSearch() })
-        readerHeader.addView(searchRow, LinearLayout.LayoutParams(-1, dp(48)))
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), 0, dp(8), 0)
-        }
-        val libraryButton = button("☰") { showLibrary() }
-        libraryButton.contentDescription = "Biblioteca"
-        header.addView(libraryButton, LinearLayout.LayoutParams(dp(52), -1))
-        title = TextView(this).apply {
-            text = "Rever"
-            textSize = 18f
-            setTextColor(textColor())
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        }
-        header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(button("⌕") { toggleReaderSearch() }.apply {
-            contentDescription = "Pesquisar no PDF"
-        }, LinearLayout.LayoutParams(dp(48), -1))
-        header.addView(button("⋮") { showSettings() }.apply {
-            contentDescription = "Configurações"
-        }, LinearLayout.LayoutParams(dp(48), -1))
-        readerHeader.addView(header, LinearLayout.LayoutParams(-1, dp(56)))
-        root.addView(readerHeader, FrameLayout.LayoutParams(-1, dp(56), Gravity.TOP))
+        root.addView(viewer, FrameLayout.LayoutParams(-1, -1))
+        readerHeader = makeReaderHeader()
+        root.addView(readerHeader, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
         playerBar = makePlayerBar()
-        root.addView(playerBar, FrameLayout.LayoutParams(-1, dp(94), Gravity.BOTTOM))
+        root.addView(playerBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        pageFooter = readerStyle.label(size = 11f, color = ReaderStyle.paperInk).apply {
+            gravity = Gravity.CENTER
+            setBackgroundColor(ReaderStyle.paper)
+            contentDescription = "Ir para uma página"
+            setOnClickListener { promptPage() }
+        }
+        root.addView(pageFooter, FrameLayout.LayoutParams(-1, dp(24), Gravity.BOTTOM))
+        updateReaderLayout()
         page = TextView(this).apply {
             textSize = 15f
             gravity = Gravity.CENTER
@@ -429,7 +359,7 @@ class MainActivity : Activity() {
             }
         }
         root.addView(pageControls, FrameLayout.LayoutParams(dp(142), dp(52), Gravity.END or Gravity.TOP).apply {
-            topMargin = dp(64)
+            topMargin = dp(68)
             rightMargin = -dp(14)
         })
         setContentView(root)
@@ -466,70 +396,232 @@ class MainActivity : Activity() {
         showStartupChangelog()
     }
 
-    private fun makePlayerBar(): LinearLayout {
-        val bar = LinearLayout(this).apply {
+    private fun makeReaderHeader() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setBackgroundColor(ReaderStyle.chrome)
+        readerToolbar = LinearLayout(this@MainActivity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), 0, dp(8), 0)
+            addView(readerStyle.icon(R.drawable.ic_reader_menu, "Abrir painel da biblioteca") { openPanel(true) },
+                LinearLayout.LayoutParams(dp(44), dp(44)))
+            val heading = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+            title = readerStyle.label("Rever", 16f, bold = true).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            chapterSubtitle = readerStyle.label(size = 12f, color = ReaderStyle.muted).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            heading.addView(title)
+            heading.addView(chapterSubtitle)
+            addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(readerStyle.icon(R.drawable.ic_reader_search, "Pesquisar no PDF") { toggleReaderSearch() },
+                LinearLayout.LayoutParams(dp(44), dp(44)))
+            addView(readerStyle.icon(R.drawable.ic_reader_settings, "Configurações") { showSettings() },
+                LinearLayout.LayoutParams(dp(44), dp(44)))
+        }
+        addView(readerToolbar, LinearLayout.LayoutParams(-1, dp(60)))
+        searchRow = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-            setBackgroundColor(surfaceColor())
-            elevation = dp(4).toFloat()
+            visibility = View.GONE
+            setPadding(dp(12), dp(6), dp(8), 0)
         }
-        audioTime = TextView(this).apply {
-            text = "00:00:00 / ≈ 00:00:00"
-            textSize = 13f
-            setTextColor(textColor())
-            maxLines = 1
+        addView(searchRow, LinearLayout.LayoutParams(-1, dp(94)))
+        val queryRow = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL }
+        readerSearchInput = readerStyle.search("Pesquisar termo no PDF").apply {
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
         }
-        bar.addView(audioTime)
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        queryRow.addView(readerSearchInput, LinearLayout.LayoutParams(0, dp(40), 1f))
+        queryRow.addView(readerStyle.icon(R.drawable.ic_reader_close, "Fechar pesquisa") { toggleReaderSearch() },
+            LinearLayout.LayoutParams(dp(44), dp(44)))
+        searchRow.addView(queryRow)
+        val resultRow = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL }
+        val status = readerStyle.label("Digite um termo", 12f, ReaderStyle.muted)
+        resultRow.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
+        var matches: List<PdfSearchMatch> = emptyList()
+        var selectedMatch = -1
+        fun moveMatch(step: Int) {
+            if (matches.isEmpty()) return
+            selectedMatch = Math.floorMod(selectedMatch + step, matches.size)
+            val match = matches[selectedMatch]
+            viewer.setActiveSearchMatch(match)
+            viewer.centerOn(match.page, match.boxes.first())
+            status.text = "${selectedMatch + 1} / ${matches.size} resultados"
         }
-        fun addControl(control: Button) {
-            row.addView(control, LinearLayout.LayoutParams(0, dp(48), 1f).apply {
-                leftMargin = dp(1)
-                rightMargin = dp(1)
+        val previous = readerStyle.icon(R.drawable.ic_reader_up, "Resultado anterior") { moveMatch(-1) }
+        val next = readerStyle.icon(R.drawable.ic_reader_down, "Próximo resultado") { moveMatch(1) }
+        fun enableNavigation(enabled: Boolean) {
+            for (control in listOf(previous, next)) {
+                control.isEnabled = enabled
+                control.alpha = if (enabled) 1f else .4f
+            }
+        }
+        resultRow.addView(previous, LinearLayout.LayoutParams(dp(44), dp(44)))
+        resultRow.addView(next, LinearLayout.LayoutParams(dp(44), dp(44)))
+        searchRow.addView(resultRow)
+        enableNavigation(false)
+        readerSearchInput.watchText { value ->
+            val query = value.trim()
+            searchActive = query.isNotEmpty() && searchRow.visibility == View.VISIBLE
+            matches = emptyList()
+            selectedMatch = -1
+            enableNavigation(false)
+            viewer.setSearchBoxes(emptyMap())
+            viewer.setActiveSearchMatch(null)
+            refreshHighlight()
+            if (!searchActive) {
+                cancelSearch()
+                status.text = "Digite um termo"
+                return@watchText
+            }
+            status.text = "Pesquisando…"
+            queueSearch(query) { result ->
+                if (searchRow.visibility != View.VISIBLE || readerSearchInput.text.toString().trim() != query)
+                    return@queueSearch
+                if (result == null) {
+                    status.text = "Falha na pesquisa"
+                    return@queueSearch
+                }
+                matches = result.matches
+                viewer.setSearchBoxes(result.boxes)
+                if (matches.isEmpty()) status.text = "Nenhum resultado" else {
+                    enableNavigation(true)
+                    moveMatch(1)
+                }
+            }
+        }
+        readerSearchInput.setOnEditorActionListener { _, action, _ ->
+            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) false else {
+                hideReaderKeyboard(readerSearchInput)
+                true
+            }
+        }
+    }
+
+    private fun makePlayerBar() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(10), 0, dp(10), dp(4))
+        setBackgroundColor(ReaderStyle.chrome)
+        audioDetails = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+        audioProgress = SeekBar(this@MainActivity).apply {
+            max = 1000
+            setPadding(dp(8), 0, dp(8), 0)
+            progressTintList = ColorStateList.valueOf(ReaderStyle.accent)
+            progressBackgroundTintList = ColorStateList.valueOf(ReaderStyle.divider)
+            thumb = readerStyle.shape(ReaderStyle.accent, 20).apply { setSize(dp(12), dp(12)) }
+            thumbOffset = dp(6)
+            splitTrack = false
+            contentDescription = "Posição na narração do PDF"
+            isEnabled = false
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onStartTrackingTouch(seekBar: SeekBar) { scrubbingAudio = true }
+                override fun onStopTrackingTouch(seekBar: SeekBar) {
+                    scrubbingAudio = false
+                    seekNarration(seekBar.progress)
+                    renderAudioTime()
+                }
+                override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    if (scrubbingAudio) audioTime.text =
+                        "${clock(progress * audioProgressTotal / seekBar.max)} / ${clock(audioProgressTotal)}"
+                    else seekNarration(progress)
+                }
             })
         }
-        addControl(playerButton("⏮", "Página anterior") { jumpPage(-1) })
-        addControl(playerButton("❮", "Parágrafo anterior") { jumpParagraph(-1) })
-        addControl(playerButton("↶", "Voltar 10 segundos") { seekBy(-10_000) })
-        playButton = playerButton("▶", "Reproduzir ou pausar", primary = true) { togglePlayback() }
-        addControl(playButton)
-        addControl(playerButton("↷", "Avançar 10 segundos") { seekBy(10_000) })
-        addControl(playerButton("❯", "Próximo parágrafo") { jumpParagraph(1) })
-        addControl(playerButton("⏭", "Próxima página") { jumpPage(1) })
-        addControl(playerButton("#", "Reproduzir página específica") { promptPageAudio() })
-        speedButton = playerButton("1×", "Velocidade de reprodução", smallText = true) { cycleSpeed() }
-        addControl(speedButton)
-        bar.addView(row, LinearLayout.LayoutParams(-1, dp(52)))
-        return bar
-    }
-
-    private fun playerButton(
-        symbol: String, description: String, primary: Boolean = false,
-        smallText: Boolean = false, click: () -> Unit
-    ): Button = button(symbol, click).apply {
-        contentDescription = description
-        minWidth = 0
-        minimumWidth = 0
-        minHeight = 0
-        minimumHeight = 0
-        setPadding(0, 0, 0, 0)
-        includeFontPadding = false
-        gravity = Gravity.CENTER
-        textSize = if (smallText) 12f else 24f
-        stylePlayerButton(this, primary)
-    }
-
-    private fun stylePlayerButton(control: Button, primary: Boolean) {
-        control.setTextColor(if (primary) Color.WHITE else textColor())
-        val shape = GradientDrawable().apply {
-            cornerRadius = dp(11).toFloat()
-            setColor(if (primary) 0xFF315C7D.toInt() else if (darkMode()) 0xFF33414F.toInt()
-                else 0xFFD9E1EA.toInt())
+        audioDetails.addView(audioProgress, LinearLayout.LayoutParams(-1, dp(24)))
+        audioTime = readerStyle.label("00:00:00 / ≈ 00:00:00", 11f, ReaderStyle.muted).apply {
+            setPadding(dp(7), 0, 0, 0)
+            maxLines = 1
         }
-        control.background = RippleDrawable(ColorStateList.valueOf(0x5588AACC), shape, null)
+        audioDetails.addView(audioTime, LinearLayout.LayoutParams(-1, dp(17)))
+        addView(audioDetails)
+        val controls = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL }
+        fun addControl(resource: Int, label: String, click: () -> Unit) {
+            controls.addView(readerStyle.icon(resource, label, click),
+                LinearLayout.LayoutParams(0, dp(46), 1f))
+        }
+        addControl(R.drawable.ic_reader_previous_page, "Página anterior") { jumpPage(-1) }
+        addControl(R.drawable.ic_reader_previous, "Parágrafo anterior") { jumpParagraph(-1) }
+        addControl(R.drawable.ic_reader_back_10, "Voltar 10 segundos") { seekBy(-10_000) }
+        val primary = FrameLayout(this@MainActivity)
+        playButton = readerStyle.icon(R.drawable.ic_reader_play, "Reproduzir") { togglePlayback() }.apply {
+            background = readerStyle.ripple(ReaderStyle.accent, 25)
+        }
+        primary.addView(playButton, FrameLayout.LayoutParams(dp(46), dp(46), Gravity.CENTER))
+        controls.addView(primary, LinearLayout.LayoutParams(0, dp(50), 1.25f))
+        addControl(R.drawable.ic_reader_forward_10, "Avançar 10 segundos") { seekBy(10_000) }
+        addControl(R.drawable.ic_reader_next, "Próximo parágrafo") { jumpParagraph(1) }
+        addControl(R.drawable.ic_reader_next_page, "Próxima página") { jumpPage(1) }
+        addView(controls, LinearLayout.LayoutParams(-1, dp(50)))
+
+        playbackOptions = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL }
+        playbackOptions.addView(readerStyle.icon(R.drawable.ic_reader_page, "Reproduzir página específica") {
+            promptPageAudio()
+        }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        speedButton = readerStyle.action(speedLabel(), 0) { cycleSpeed() }.apply {
+            gravity = Gravity.CENTER
+            contentDescription = "Velocidade de reprodução: ${speedLabel()}"
+        }
+        playbackOptions.addView(speedButton, LinearLayout.LayoutParams(dp(62), dp(36)))
+        playbackOptions.addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f))
+        playbackOptions.addView(readerStyle.icon(R.drawable.ic_reader_tools, "Abrir capítulos e ferramentas") {
+            openPanel(false, toolsFirst = true)
+        }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        addView(playbackOptions, LinearLayout.LayoutParams(-1, dp(44)))
+    }
+
+    private fun updateReaderLayout() {
+        val searching = searchRow.visibility == View.VISIBLE
+        val compact = searching || resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        audioDetails.visibility = if (searching) View.GONE else View.VISIBLE
+        audioProgress.visibility = if (compact) View.GONE else View.VISIBLE
+        playbackOptions.visibility = if (searching) View.GONE else View.VISIBLE
+        val playerHeight = dp(if (searching) 54 else if (compact) 115 else 139)
+        val headerHeight = dp(if (searching) 94 else 60)
+        readerHeader.layoutParams = (readerHeader.layoutParams as FrameLayout.LayoutParams).apply { height = headerHeight }
+        playerBar.layoutParams = (playerBar.layoutParams as FrameLayout.LayoutParams).apply { height = playerHeight }
+        pageFooter.layoutParams = (pageFooter.layoutParams as FrameLayout.LayoutParams).apply { bottomMargin = playerHeight }
+        viewer.layoutParams = (viewer.layoutParams as FrameLayout.LayoutParams).apply {
+            topMargin = headerHeight
+            bottomMargin = playerHeight + dp(24)
+        }
+        root.requestLayout()
+    }
+
+    private fun setPlayIcon(playing: Boolean = false, loading: Boolean = false) {
+        playButton.setImageResource(when {
+            loading -> R.drawable.ic_reader_wait
+            playing -> R.drawable.ic_reader_pause
+            else -> R.drawable.ic_reader_play
+        })
+        playButton.contentDescription = when {
+            loading -> "Preparando narração"
+            playing -> "Pausar"
+            else -> "Reproduzir"
+        }
+    }
+
+    private fun seekNarration(progress: Int) {
+        val target = timeline?.targetAt(progress.toDouble() / audioProgress.max) ?: return
+        val controller = mediaController ?: return
+        if (controller.currentMediaItem?.mediaId == target.index.toString()) controller.seekTo(target.offsetMs)
+        else startParagraph(target.index, offsetMs = target.offsetMs, autoplay = controller.isPlaying)
+    }
+
+    private fun EditText.watchText(onChange: (String) -> Unit) {
+        addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) =
+                onChange(s?.toString().orEmpty())
+            override fun afterTextChanged(s: Editable?) {}
+        })
+    }
+
+    private fun hideReaderKeyboard(input: EditText) {
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(input.windowToken, 0)
+        input.clearFocus()
     }
 
     private fun connectPlayer() {
@@ -542,9 +634,10 @@ class MainActivity : Activity() {
                 mediaController = controller
                 playbackSpeed = controller.playbackParameters.speed
                 speedButton.text = speedLabel()
+                speedButton.contentDescription = "Velocidade de reprodução: ${speedLabel()}"
                 controller.addListener(object : Player.Listener {
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
-                        playButton.text = if (isPlaying) "❚❚" else "▶"
+                        setPlayIcon(playing = isPlaying)
                         refreshHighlight()
                         queueReverSync(immediate = true)
                         reverSyncHandler.removeCallbacks(reverSyncPoll)
@@ -586,6 +679,9 @@ class MainActivity : Activity() {
         val currentTimeline = timeline
         if (currentTimeline == null) {
             audioTime.text = "00:00:00 / ≈ 00:00:00"
+            audioProgressTotal = 0
+            audioProgress.isEnabled = false
+            audioProgress.progress = 0
             return
         }
         val index = controller?.currentMediaItem?.mediaId?.toIntOrNull() ?: -1
@@ -598,7 +694,13 @@ class MainActivity : Activity() {
         val speed = controller?.playbackParameters?.speed ?: playbackSpeed
         val position = currentTimeline.positionMs(index, controller?.currentPosition ?: 0L, speed)
         val total = currentTimeline.totalMs(speed)
-        audioTime.text = "${clock(position)} / ${if (currentTimeline.isExact) "" else "≈ "}${clock(total)}"
+        audioProgressTotal = total
+        audioProgress.isEnabled = total > 0 && playButton.isEnabled
+        if (!scrubbingAudio) {
+            audioTime.text = "${clock(position)} / ${if (currentTimeline.isExact) "" else "≈ "}${clock(total)}"
+            audioProgress.progress = if (total == 0L) 0 else
+                ((position.toDouble() / total) * audioProgress.max).toInt()
+        }
     }
 
     private fun clock(ms: Long): String {
@@ -625,7 +727,8 @@ class MainActivity : Activity() {
         if (start >= 0) startParagraph(start, manual = selectedIndex >= 0)
     }
 
-    private fun startParagraph(index: Int, manual: Boolean = false) {
+    private fun startParagraph(index: Int, manual: Boolean = false, offsetMs: Long = 0,
+                               autoplay: Boolean = true) {
         val book = activeBook ?: return
         val paragraph = paragraphs.getOrNull(index) ?: return
         if (!NarrationFiles.hasSpeech(paragraph.text) ||
@@ -634,11 +737,11 @@ class MainActivity : Activity() {
             val next = ((index + 1) until paragraphs.size).firstOrNull {
                 NarrationFiles.automaticSpeech(paragraphs[it], ignoredTexts, audioExceptions)
             }
-            if (next != null) startParagraph(next)
+            if (next != null) startParagraph(next, autoplay = autoplay)
             return
         }
         playButton.isEnabled = false
-        playButton.text = "…"
+        setPlayIcon(loading = true)
         val bookId = book.id
         val voice = currentVoice()
         CrashReporter.markNarration(this, bookId, paragraph, "initial_tts")
@@ -664,24 +767,24 @@ class MainActivity : Activity() {
                                 .build())
                             .build()
                         mediaController?.run {
-                            setMediaItem(item)
+                            playWhenReady = autoplay
+                            setMediaItem(item, offsetMs)
                             prepare()
                             setPlaybackParameters(PlaybackParameters(playbackSpeed))
-                            play()
                         }
                         selectedParagraph = paragraph
                         audioParagraphIndex = index
                         refreshHighlight()
                         followParagraph(paragraph)
-                        saveReaderState(playing = true)
+                        saveReaderState(playing = autoplay)
+                        playButton.isEnabled = true
+                        setPlayIcon(playing = autoplay)
                     }
-                    playButton.isEnabled = true
-                    playButton.text = "❚❚"
                 }
             } catch (error: Exception) {
                 runOnUiThread {
                     playButton.isEnabled = true
-                    playButton.text = "▶"
+                    setPlayIcon()
                     reportNarrationError(error)
                 }
             }
@@ -723,6 +826,7 @@ class MainActivity : Activity() {
         playbackSpeed = speeds[(index + 1) % speeds.size]
         mediaController?.setPlaybackParameters(PlaybackParameters(playbackSpeed))
         speedButton.text = speedLabel()
+        speedButton.contentDescription = "Velocidade de reprodução: ${speedLabel()}"
         renderAudioTime()
     }
 
@@ -743,7 +847,7 @@ class MainActivity : Activity() {
                     val origin = IntArray(2)
                     root.getLocationOnScreen(origin)
                     val insideViewer = gestureDownY >= origin[1] + readerHeader.height &&
-                        gestureDownY <= origin[1] + root.height - dp(94)
+                        gestureDownY <= origin[1] + pageFooter.top
                     if ((panel != null || (insideViewer && !viewer.isZoomed)) &&
                         kotlin.math.abs(dx) > dp(72) && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.45f) {
                         super.dispatchTouchEvent(event)
@@ -757,65 +861,285 @@ class MainActivity : Activity() {
         return super.dispatchTouchEvent(event)
     }
 
-    private fun openPanel(left: Boolean) {
+    private fun openPanel(left: Boolean, toolsFirst: Boolean = false) {
+        if (screenMode != "reader" || activeBook == null) return
         closePanel(immediate = true)
         val overlay = FrameLayout(this).apply {
-            setBackgroundColor(0x66000000)
-            isClickable = true
+            setBackgroundColor(0x88070C14.toInt())
+            setOnClickListener { closePanel() }
             alpha = 0f
+            elevation = dp(8).toFloat()
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(20), dp(16), dp(16))
-            setBackgroundColor(surfaceColor())
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setBackgroundColor(ReaderStyle.panel)
             isClickable = true
-            elevation = dp(8).toFloat()
+            isFocusableInTouchMode = true
         }
-        val heading = TextView(this).apply {
-            text = if (left) "Biblioteca" else "Opções"
-            textSize = 22f
-            setTextColor(textColor())
-            setPadding(0, 0, 0, dp(12))
-        }
-        content.addView(heading)
-        if (left) {
-            content.addView(button("Capítulos") { showChapters() }.apply {
-                isEnabled = activeBook != null
-            })
-            content.addView(button("Adicionar PDF") { closePanel(); choosePdf() })
-            val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            for (book in loadBooks()) {
-                list.addView(bookRow(book))
-            }
-            content.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
-        } else {
-            val book = activeBook
-            if (book != null) {
-                content.addView(button("Gerar áudio completo") {
-                    closePanel(); startExport(book, 1, book.pageCount)
-                })
-                content.addView(button("Gerar áudio por páginas selecionadas") { showExportDialog() })
-                content.addView(button("Exceção") { closePanel(); addAudioException() })
-                content.addView(button("Lista de Exceções") { closePanel(); showAudioExceptions() })
-                content.addView(button("Pronúncia") {
-                    closePanel()
-                    PronunciationDialog.show(this, library, book.folder) {
-                        queueStorageSync()
-                        queueReverSync(immediate = true)
-                    }
-                })
-                content.addView(button("Abrir pasta do PDF") { closePanel(); showBookFiles(book) })
-            }
-        }
-        val width = minOf(dp(330), (resources.displayMetrics.widthPixels * .84f).toInt())
+        if (left) populateLibraryPanel(content) else populateToolsPanel(content, toolsFirst)
+        val width = minOf(dp(352), (resources.displayMetrics.widthPixels * .81f).toInt())
         overlay.addView(content, FrameLayout.LayoutParams(width, -1, if (left) Gravity.START else Gravity.END))
         root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
         panel = overlay
         panelContent = content
         panelOnLeft = left
+        content.requestFocus()
         content.translationX = if (left) -width.toFloat() else width.toFloat()
         overlay.animate().alpha(1f).setDuration(220).start()
         content.animate().translationX(0f).setDuration(220).start()
+    }
+
+    private fun populateLibraryPanel(content: LinearLayout) {
+        val search = readerStyle.search("Pesquisar livros…").apply {
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            setOnEditorActionListener { _, action, _ ->
+                if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) false else {
+                    hideReaderKeyboard(this)
+                    true
+                }
+            }
+        }
+        content.addView(search, LinearLayout.LayoutParams(-1, dp(42)))
+        val heading = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        heading.addView(readerStyle.label("Biblioteca", 16f, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+        heading.addView(readerStyle.icon(R.drawable.ic_reader_library, "Abrir biblioteca completa") {
+            closePanel(immediate = true)
+            showLibrary()
+        }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        content.addView(heading)
+        val books = loadBooks()
+        val progress = readingStats.libraryProgress()
+        val list = ListView(this).apply {
+            divider = null
+            cacheColorHint = Color.TRANSPARENT
+        }
+        val empty = readerStyle.label("Nenhum PDF encontrado.", 13f, ReaderStyle.muted).apply {
+            gravity = Gravity.CENTER
+        }
+        val results = FrameLayout(this).apply {
+            addView(list, FrameLayout.LayoutParams(-1, -1))
+            addView(empty, FrameLayout.LayoutParams(-1, -1))
+        }
+        content.addView(results, LinearLayout.LayoutParams(-1, 0, 1f))
+        val adapter = object : BaseAdapter() {
+            var filtered = books
+            override fun getCount() = filtered.size
+            override fun getItem(position: Int) = filtered[position]
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val row = convertView as? DrawerBookRow ?: DrawerBookRow()
+                val book = getItem(position)
+                row.bind(book, progress[book.id], book.id == activeBook?.id)
+                return row
+            }
+        }
+        list.adapter = adapter
+        list.emptyView = empty
+        list.setOnItemClickListener { _, _, position, _ ->
+            hideReaderKeyboard(search)
+            closePanel()
+            showBook(adapter.getItem(position))
+        }
+        search.watchText { value ->
+            val query = value.trim()
+            adapter.filtered = books.filter { it.title.contains(query, ignoreCase = true) }
+            adapter.notifyDataSetChanged()
+        }
+        addDrawerAction(content, "Capítulos do PDF aberto", R.drawable.ic_reader_page) {
+            hideReaderKeyboard(search)
+            openPanel(false)
+        }
+        addDrawerAction(content, "Adicionar PDF", R.drawable.ic_reader_add) {
+            hideReaderKeyboard(search)
+            closePanel()
+            choosePdf()
+        }
+    }
+
+    private inner class DrawerBookRow : LinearLayout(this@MainActivity) {
+        private val cover = ImageView(this@MainActivity).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            background = readerStyle.shape(ReaderStyle.field, 5)
+            clipToOutline = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        private val name = readerStyle.label(size = 13f, bold = true).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        private val progress = readerStyle.progress("Progresso de leitura").apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        private val details = readerStyle.label(size = 11f, color = ReaderStyle.muted)
+
+        init {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(5), dp(6), dp(5), dp(6))
+            addView(cover, LayoutParams(dp(42), dp(58)))
+            val description = LinearLayout(this@MainActivity).apply {
+                orientation = VERTICAL
+                setPadding(dp(10), 0, dp(4), 0)
+                addView(name)
+                addView(progress, LayoutParams(-1, dp(6)))
+                addView(details)
+            }
+            addView(description, LayoutParams(0, -2, 1f))
+        }
+
+        fun bind(book: Book, reading: ReadingStats.BookProgress?, selected: Boolean) {
+            val percent = when {
+                reading?.completed == true -> 100
+                book.pageCount > 0 -> ((reading?.pagesRead ?: 0) * 100L / book.pageCount).toInt().coerceIn(0, 100)
+                else -> 0
+            }
+            val file = File(book.folder, "thumbnail.png")
+            cover.setImageBitmap(if (file.isFile) BitmapFactory.decodeFile(file.absolutePath) else null)
+            name.text = book.title
+            progress.progress = percent * 10
+            details.text = "${book.pageCount} pág. · $percent% lido"
+            background = if (selected) readerStyle.shape(ReaderStyle.field) else null
+        }
+    }
+
+    private fun populateToolsPanel(content: LinearLayout, toolsFirst: Boolean) {
+        val book = activeBook ?: return
+        val tabRow = LinearLayout(this)
+        content.addView(tabRow)
+        val scroll = ScrollView(this).apply { isFillViewport = true }
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(body)
+        content.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        val chapters = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val tools = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(chapters)
+        body.addView(tools)
+        lateinit var tabs: List<Pair<TextView, View>>
+        fun selectTab(index: Int) {
+            tabs.forEachIndexed { tabIndex, (label, indicator) ->
+                val selected = index == tabIndex
+                label.isSelected = selected
+                label.setTextColor(if (selected) ReaderStyle.accentText else ReaderStyle.muted)
+                indicator.setBackgroundColor(if (selected) ReaderStyle.accent else ReaderStyle.divider)
+            }
+        }
+        fun tab(label: String, section: View, index: Int): Pair<TextView, View> {
+            val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            val title = readerStyle.label(label, 14f, bold = true).apply {
+                gravity = Gravity.CENTER
+                background = readerStyle.ripple(radius = 0)
+                setOnClickListener {
+                    selectTab(index)
+                    scroll.smoothScrollTo(0, section.top)
+                }
+            }
+            val indicator = View(this)
+            container.addView(title, LinearLayout.LayoutParams(-1, dp(44)))
+            container.addView(indicator, LinearLayout.LayoutParams(-1, dp(2)))
+            tabRow.addView(container, LinearLayout.LayoutParams(0, -2, 1f))
+            return title to indicator
+        }
+        tabs = listOf(tab("Capítulos", chapters, 0), tab("Ferramentas", tools, 1))
+        selectTab(if (toolsFirst) 1 else 0)
+        scroll.setOnScrollChangeListener { _, _, y, _, _ ->
+            val toolsOffset = minOf(tools.top, body.height - scroll.height)
+            if (toolsOffset > dp(12)) selectTab(if (y >= toolsOffset - dp(8)) 1 else 0)
+        }
+        refreshChapterPanel = { fillChapters(chapters) }
+        fillChapters(chapters)
+        addDrawerHeading(tools, "Ferramentas de áudio")
+        addDrawerAction(tools, "Gerar áudio completo", R.drawable.ic_reader_play) {
+            closePanel()
+            startExport(book, 1, book.pageCount)
+        }
+        addDrawerAction(tools, "Gerar por páginas selecionadas", R.drawable.ic_reader_page) { showExportDialog() }
+        addDrawerAction(tools, "Exceção", R.drawable.ic_reader_alert) { closePanel(); addAudioException() }
+        addDrawerAction(tools, "Lista de exceções", R.drawable.ic_reader_alert) { closePanel(); showAudioExceptions() }
+        addDrawerAction(tools, "Pronúncia", R.drawable.ic_reader_voice) {
+            closePanel()
+            PronunciationDialog.show(this, library, book.folder) {
+                queueStorageSync()
+                queueReverSync(immediate = true)
+            }
+        }
+        addDrawerAction(tools, "Abrir pasta do PDF", R.drawable.ic_reader_folder) {
+            closePanel()
+            showBookFiles(book)
+        }
+        if (toolsFirst) scroll.post { scroll.scrollTo(0, tools.top) }
+    }
+
+    private fun fillChapters(container: LinearLayout) {
+        container.removeAllViews()
+        addDrawerHeading(container, "Capítulos")
+        val entries = outline?.getOrNull().orEmpty()
+        if (entries.isEmpty()) {
+            val message = when {
+                outline == null -> "Carregando capítulos…"
+                outline?.isFailure == true -> "Não foi possível ler o sumário interno."
+                else -> "Este PDF não tem capítulos no sumário interno."
+            }
+            container.addView(readerStyle.label(message, 13f, ReaderStyle.muted))
+            return
+        }
+        val active = currentChapter()
+        val paragraphStarts = mutableMapOf<Int, Int>()
+        paragraphs.forEachIndexed { index, paragraph -> paragraphStarts.putIfAbsent(paragraph.page, index) }
+        for (chapter in entries) {
+            val selected = chapter == active
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10 + chapter.depth.coerceAtMost(5) * 9), dp(9), dp(8), dp(9))
+                background = readerStyle.ripple(if (selected) ReaderStyle.field else Color.TRANSPARENT)
+                isSelected = selected
+                setOnClickListener {
+                    closePanel()
+                    viewer.showPage(chapter.page)
+                }
+            }
+            row.addView(readerStyle.label(chapter.title, 13f, bold = true))
+            val time = paragraphStarts[chapter.page]?.let { timeline?.positionMs(it, 0L, playbackSpeed) }
+            val pageLabel = "Pág. ${chapter.page}"
+            row.addView(readerStyle.label(if (time == null) pageLabel else "${clock(time)} · $pageLabel",
+                11f, ReaderStyle.muted))
+            container.addView(row, LinearLayout.LayoutParams(-1, -2))
+            container.addView(View(this).apply { setBackgroundColor(ReaderStyle.divider) },
+                LinearLayout.LayoutParams(-1, dp(1)))
+        }
+    }
+
+    private fun addDrawerHeading(container: LinearLayout, label: String) {
+        container.addView(readerStyle.label(label, 16f, bold = true).apply {
+            setPadding(0, dp(12), 0, dp(8))
+        })
+    }
+
+    private fun addDrawerAction(container: LinearLayout, label: String, icon: Int, action: () -> Unit) {
+        container.addView(readerStyle.action(label, icon, action),
+            LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(6) })
+    }
+
+    private fun currentChapter(): PdfChapter? = outline?.getOrNull()
+        ?.asSequence()?.filter { it.page <= currentPage }?.maxByOrNull { it.page }
+
+    private fun loadOutline(book: Book, token: Int) {
+        outline = null
+        outlineTask?.cancel(false)
+        outlineTask = outlineWorker.submit {
+            val result = try {
+                Result.success(PdfChapters.read(applicationContext, book.pdf))
+            } catch (error: Exception) {
+                android.util.Log.w("ReverChapters", "Falha ao ler os capítulos do PDF", error)
+                Result.failure(error)
+            }
+            runOnUiThread {
+                if (token == bookLoadToken && !isDestroyed) {
+                    outline = result
+                    updatePageLabel()
+                    refreshChapterPanel?.invoke()
+                }
+            }
+        }
     }
 
     private fun edgeVoiceSelected(): Boolean = getPreferences(MODE_PRIVATE)
@@ -838,17 +1162,29 @@ class MainActivity : Activity() {
 
     private fun toggleReaderSearch() {
         if (activeBook == null) return
-        val showing = searchRow.visibility != View.VISIBLE
-        searchRow.visibility = if (showing) View.VISIBLE else View.GONE
-        val height = dp(if (showing) 104 else 56)
-        (readerHeader.layoutParams as FrameLayout.LayoutParams).height = height
-        readerHeader.requestLayout()
-        (viewer.layoutParams as FrameLayout.LayoutParams).topMargin = height
-        viewer.requestLayout()
-        if (!showing) {
+        setReaderSearchVisible(searchRow.visibility != View.VISIBLE)
+    }
+
+    private fun setReaderSearchVisible(visible: Boolean) {
+        searchRow.visibility = if (visible) View.VISIBLE else View.GONE
+        readerToolbar.visibility = if (visible) View.GONE else View.VISIBLE
+        updateReaderLayout()
+        if (visible) {
+            closePanel(immediate = true)
+            pageControls.visibility = View.GONE
+            readerSearchInput.requestFocus()
+            readerSearchInput.post {
+                if (searchRow.visibility == View.VISIBLE && screenMode == "reader")
+                    getSystemService(InputMethodManager::class.java)
+                        .showSoftInput(readerSearchInput, InputMethodManager.SHOW_IMPLICIT)
+            }
+        } else {
+            hideReaderKeyboard(readerSearchInput)
+            readerSearchInput.text.clear()
             cancelSearch()
             searchActive = false
             viewer.setSearchBoxes(emptyMap())
+            viewer.setActiveSearchMatch(null)
             refreshHighlight()
         }
     }
@@ -1592,20 +1928,7 @@ class MainActivity : Activity() {
     }
 
     private fun applyReaderTheme() {
-        root.setBackgroundColor(backgroundColor())
         viewer.setDarkMode(darkMode())
-        readerHeader.setBackgroundColor(surfaceColor())
-        title.setTextColor(textColor())
-        readerSearchInput.setTextColor(textColor())
-        readerSearchInput.setHintTextColor(if (darkMode()) 0xFFB0BEC5.toInt() else Color.GRAY)
-        readerSearchStatus.setTextColor(textColor())
-        playerBar.setBackgroundColor(surfaceColor())
-        audioTime.setTextColor(textColor())
-        val controls = playerBar.getChildAt(1) as LinearLayout
-        for (index in 0 until controls.childCount) {
-            val control = controls.getChildAt(index) as Button
-            stylePlayerButton(control, control === playButton)
-        }
     }
 
     private fun showAbout() {
@@ -2312,7 +2635,9 @@ class MainActivity : Activity() {
         val content = panelContent
         panel = null
         panelContent = null
+        refreshChapterPanel = null
         if (overlay == null) return
+        (overlay.findFocus() as? EditText)?.let(::hideReaderKeyboard)
         if (immediate || content == null) {
             overlay.animate().cancel()
             content?.animate()?.cancel()
@@ -2346,57 +2671,6 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun showChapters() {
-        val book = activeBook ?: return
-        val token = bookLoadToken
-        closePanel()
-        val theme = if (darkMode()) android.R.style.Theme_Material_Dialog_Alert
-            else android.R.style.Theme_Material_Light_Dialog_Alert
-        val builder = AlertDialog.Builder(this, theme).setTitle("Capítulos")
-        val status = TextView(builder.context).apply {
-            text = "Carregando capítulos…"
-            textSize = 16f
-            setPadding(dp(24), dp(16), dp(24), dp(16))
-        }
-        val list = ListView(builder.context).apply { visibility = View.GONE }
-        val content = FrameLayout(builder.context).apply {
-            addView(status, FrameLayout.LayoutParams(-1, -2))
-            addView(list, FrameLayout.LayoutParams(-1, -2))
-        }
-        val dialog = builder.setView(content).setNegativeButton("Fechar", null).show()
-        io.execute {
-            val chapters = try {
-                PdfChapters.read(applicationContext, book.pdf)
-            } catch (error: Exception) {
-                android.util.Log.w("ReverChapters", "Falha ao ler os capítulos do PDF", error)
-                null
-            }
-            runOnUiThread {
-                if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
-                if (token != bookLoadToken || screenMode != "reader") {
-                    dialog.dismiss()
-                    return@runOnUiThread
-                }
-                if (chapters.isNullOrEmpty()) {
-                    status.text = if (chapters == null) "Não foi possível ler os capítulos deste PDF."
-                        else "Este PDF não tem capítulos no sumário interno."
-                    return@runOnUiThread
-                }
-                val labels = chapters.map { chapter ->
-                    val indent = "\u00a0\u00a0".repeat(chapter.depth.coerceAtMost(6))
-                    "$indent${chapter.title}\n${indent}Página ${chapter.page}"
-                }
-                list.adapter = ArrayAdapter(builder.context, android.R.layout.simple_list_item_1, labels)
-                list.setOnItemClickListener { _, _, position, _ ->
-                    dialog.dismiss()
-                    if (token == bookLoadToken && screenMode == "reader") viewer.showPage(chapters[position].page)
-                }
-                status.visibility = View.GONE
-                list.visibility = View.VISIBLE
-            }
-        }
-    }
-
     private fun promptPageAudio() {
         val book = activeBook ?: return
         val input = EditText(this).apply {
@@ -2416,66 +2690,6 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("Cancelar", null)
             .show()
-    }
-
-    private fun openSearch() {
-        if (activeBook == null) return
-        closePanel()
-        val form = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), dp(8))
-        }
-        val input = EditText(this).apply { hint = "Texto a procurar"; isSingleLine = true }
-        val status = TextView(this).apply { textSize = 14f; setTextColor(Color.DKGRAY) }
-        val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        var matches: List<Int> = emptyList()
-        var pointer = -1
-        val showMatch = { index: Int ->
-            if (matches.isNotEmpty()) {
-                pointer = (index + matches.size) % matches.size
-                val match = matches[pointer]
-                mediaController?.pause()
-                viewer.showPage(match)
-                status.text = "${pointer + 1} de ${matches.size} resultados"
-            }
-        }
-        controls.addView(button("Anterior") { showMatch(pointer - 1) })
-        controls.addView(button("Próximo") { showMatch(pointer + 1) })
-        fun updatePanelSearch(queryText: String) {
-            val query = queryText.trim()
-            pointer = -1
-            matches = emptyList()
-            viewer.setSearchBoxes(emptyMap())
-            if (query.isEmpty()) {
-                cancelSearch()
-                status.text = "0 resultado(s)"
-                return
-            }
-            status.text = "Pesquisando…"
-            queueSearch(query) { result ->
-                if (input.text.toString().trim() != query) return@queueSearch
-                if (result == null) {
-                    status.text = "Falha na pesquisa"
-                    return@queueSearch
-                }
-                matches = result.pages
-                viewer.setSearchBoxes(result.boxes)
-                status.text = "${matches.size} resultado(s)"
-                if (matches.isNotEmpty()) showMatch(0)
-            }
-        }
-        input.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                updatePanelSearch(s?.toString().orEmpty())
-            }
-            override fun afterTextChanged(s: Editable?) {}
-        })
-        form.addView(input)
-        form.addView(status)
-        form.addView(controls)
-        AlertDialog.Builder(this).setTitle("Pesquisar no PDF").setView(form)
-            .setPositiveButton("Fechar", null).setOnDismissListener { cancelSearch() }.show()
     }
 
     private fun choosePdf() {
@@ -2744,14 +2958,10 @@ class MainActivity : Activity() {
             timeline = null
             renderAudioTime()
             playButton.isEnabled = false
-            playButton.text = "…"
+            setPlayIcon(loading = true)
             searchActive = false
-            if (searchRow.visibility == View.VISIBLE) {
-                searchRow.visibility = View.GONE
-                (readerHeader.layoutParams as FrameLayout.LayoutParams).height = dp(56)
-                (viewer.layoutParams as FrameLayout.LayoutParams).topMargin = dp(56)
-                (searchRow.getChildAt(0) as EditText).setText("")
-            }
+            if (searchRow.visibility == View.VISIBLE) setReaderSearchVisible(false)
+            loadOutline(book, loadToken)
             latestExport = File(book.folder, "exports").listFiles { file -> file.extension == "mp3" }
                 ?.maxByOrNull { it.lastModified() }
             selectedParagraph = savedParagraph?.let { reference ->
@@ -2824,7 +3034,7 @@ class MainActivity : Activity() {
                                 centerSelectionAfterRotation = false
                             }
                             playButton.isEnabled = loaded.isNotEmpty()
-                            playButton.text = if (mediaController?.isPlaying == true) "❚❚" else "▶"
+                            setPlayIcon(playing = mediaController?.isPlaying == true)
                         }
                     }
                     val timelineVoice = currentVoice()
@@ -2835,6 +3045,7 @@ class MainActivity : Activity() {
                         if (loadToken == bookLoadToken && activeBook?.id == book.id) {
                             if (timelineVoice == currentVoice()) timeline = loadedTimeline
                             else reloadTimelineForVoice()
+                            refreshChapterPanel?.invoke()
                             renderAudioTime()
                         }
                     }
@@ -2983,7 +3194,7 @@ class MainActivity : Activity() {
                 }
                 if (result != null && token == searchToken) {
                     CrashReporter.markSearch(this, book.id, pageAtStart, term.length,
-                        searchFile.length(), "completed", result.pages.size)
+                        searchFile.length(), "completed", result.matches.size)
                 }
                 runOnUiThread {
                     if (token == searchToken && loadToken == bookLoadToken && activeBook?.id == book.id) {
@@ -3023,7 +3234,7 @@ class MainActivity : Activity() {
             mediaController?.pause()
             mediaController?.clearMediaItems()
             audioParagraphIndex = -1
-            playButton.text = "▶"
+            setPlayIcon()
             startService(Intent(this, PlaybackService::class.java).apply {
                 action = PlaybackService.ACTION_CONFIGURE
                 putExtra(PlaybackService.EXTRA_BOOK_ID, book.id)
@@ -3375,6 +3586,10 @@ class MainActivity : Activity() {
 
     private fun updatePageLabel() {
         page.text = activeBook?.let { "$currentPage / ${it.pageCount}" } ?: ""
+        val position = activeBook?.let { "Página $currentPage de ${it.pageCount}" }.orEmpty()
+        pageFooter.text = position
+        val chapter = currentChapter()
+        chapterSubtitle.text = if (chapter == null) position else "${chapter.title} · $position"
         val count = activeBook?.pageCount ?: 0
         if (screenMode != "reader" || count == 0) pageControls.visibility = View.GONE
         pageControls.translationY = if (count > 1) {
@@ -3383,14 +3598,14 @@ class MainActivity : Activity() {
     }
 
     private fun showPageControls() {
-        if (screenMode != "reader" || activeBook == null) return
+        if (screenMode != "reader" || activeBook == null || searchRow.visibility == View.VISIBLE) return
         pageControls.removeCallbacks(hidePageControls)
         pageControls.visibility = View.VISIBLE
         pageControls.postDelayed(hidePageControls, 3_000)
     }
 
     private fun pageControlTravel(): Int =
-        (root.height - dp(64) - dp(94) - dp(16) - dp(52)).coerceAtLeast(0)
+        (pageFooter.top - maxOf(readerHeader.height, dp(68)) - dp(52)).coerceAtLeast(0)
 
     private fun button(label: String, click: () -> Unit): Button = Button(this).apply {
         text = label
@@ -3410,6 +3625,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         when {
             panel != null -> closePanel()
+            screenMode == "reader" && searchRow.visibility == View.VISIBLE -> toggleReaderSearch()
             screenMode == "messages" -> leaveMessages()
             screenMode == "about" -> {
                 screenMode = "settings"
@@ -3476,6 +3692,7 @@ class MainActivity : Activity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         val pageBeforeRotation = currentPage
         super.onConfigurationChanged(newConfig)
+        updateReaderLayout()
         if (screenMode == "reader" && activeBook != null) {
             val observer = viewer.viewTreeObserver
             observer.addOnGlobalLayoutListener(object : android.view.ViewTreeObserver.OnGlobalLayoutListener {
@@ -3508,6 +3725,8 @@ class MainActivity : Activity() {
         io.shutdown()
         reverSyncIo.shutdown()
         searchWorker.shutdown()
+        outlineTask?.cancel(false)
+        outlineWorker.shutdown()
         controllerFuture?.let(MediaController::releaseFuture)
         super.onDestroy()
     }

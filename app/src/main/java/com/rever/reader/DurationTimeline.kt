@@ -29,6 +29,16 @@ class DurationTimeline private constructor(
         return (mediaPosition.toDouble() / speed.coerceAtLeast(.1f)).roundToLong()
     }
 
+    internal fun targetAt(fraction: Double): AudioTarget? {
+        val total = prefix.last()
+        if (total == 0L) return null
+        val target = (fraction.coerceIn(0.0, 1.0) * total).toLong().coerceAtMost(total - 1)
+        val index = durations.indices.first { prefix[it + 1] > target }
+        return AudioTarget(index, target - prefix[index])
+    }
+
+    internal data class AudioTarget(val index: Int, val offsetMs: Long)
+
     fun recordDuration(index: Int, durationMs: Long): Boolean {
         if (index !in base.indices || base[index] == 0L || durationMs <= 0L) return false
         if (actual[index] == durationMs) return false

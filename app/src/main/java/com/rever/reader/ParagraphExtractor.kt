@@ -51,7 +51,7 @@ data class Paragraph(
         return lines
     }
 
-    fun matchBoxes(query: String): List<RectF> {
+    fun matchBoxes(query: String): List<List<RectF>> {
         val term = query.trim().replace(Regex("\\s+"), " ")
         if (term.isEmpty() || glyphs.isEmpty()) return emptyList()
         val normalized = StringBuilder()
@@ -67,7 +67,7 @@ data class Paragraph(
                 sourceOffsets.add(offset)
             }
         }
-        val boxes = mutableListOf<RectF>()
+        val boxes = mutableListOf<List<RectF>>()
         var from = 0
         while (from < normalized.length) {
             val found = normalized.indexOf(term, from, ignoreCase = true)
@@ -83,7 +83,7 @@ data class Paragraph(
                     maxOf(last.height(), glyph.box.height()) * .45f) last.union(glyph.box)
                 else occurrenceBoxes.add(RectF(glyph.box))
             }
-            boxes.addAll(occurrenceBoxes)
+            if (occurrenceBoxes.isNotEmpty()) boxes.add(occurrenceBoxes)
             from = found + term.length
         }
         return boxes

@@ -1,3 +1,10 @@
+Rever para Android 1.2.0
+
+• Leitor com página em tom de papel, cabeçalho azul-marinho e player redesenhado com barra de progresso da narração.
+• Painel esquerdo com busca de PDFs, capas e progresso de leitura.
+• Painel direito com as abas Capítulos e Ferramentas de áudio.
+• Busca integrada ao leitor com contagem de ocorrências, setas de navegação e destaque para o resultado atual.
+
 Rever para Android 1.1.6
 
 • Capítulos é a primeira opção do painel esquerdo. A lista mostra os títulos e as páginas iniciais do sumário interno do PDF. Toque em um capítulo para ir até ele.
