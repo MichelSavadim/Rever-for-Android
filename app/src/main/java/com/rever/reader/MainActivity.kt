@@ -253,7 +253,6 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        applySystemBarTheme()
         backup.recoverIfNeeded()
         root = FrameLayout(this)
         root.setBackgroundColor(ReaderStyle.chrome)
@@ -369,6 +368,7 @@ class MainActivity : Activity() {
             rightMargin = -dp(14)
         })
         setContentView(root)
+        applySystemBarTheme()
         connectPlayer()
         backup.schedule()
         val books = loadBooks()
@@ -1336,7 +1336,7 @@ class MainActivity : Activity() {
         lateinit var sortButton: Button
         fun sortLabel() = "Ordenar: " + if (sortKey == "name_asc") "Nome (A–Z)"
             else if (sortKey == "name_desc") "Nome (Z–A)" else librarySortLabels[librarySortKeys.indexOf(sortKey)]
-        sortButton = ui.button(sortLabel()) {
+        sortButton = ui.button(sortLabel(), R.drawable.ic_app_sort) {
             AlertDialog.Builder(this).setTitle("Ordenar biblioteca")
                 .setSingleChoiceItems(librarySortLabels, librarySortKeys.indexOf(sortKey)) { dialog, position ->
                     sortKey = librarySortKeys[position]
@@ -1552,7 +1552,7 @@ class MainActivity : Activity() {
         val ui = AppUi(this, dark)
         window.statusBarColor = ui.background
         val light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-        window.insetsController?.setSystemBarsAppearance(if (dark) 0 else light, light)
+        window.decorView.windowInsetsController?.setSystemBarsAppearance(if (dark) 0 else light, light)
     }
 
     private fun subScreen(titleText: String, back: () -> Unit): LinearLayout {
