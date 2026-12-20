@@ -1,5 +1,7 @@
 Rever para Android 1.2.0
 
+• Barra de ações da seleção e diálogos da biblioteca, do leitor e das configurações seguem o visual da versão 1.2.0.
+
 • Novo visual em Dados e Armazenamento, Estatísticas, Categorias, Mensagens, Relatórios de falha, Opções de desenvolvedor e Sobre.
 • Estatísticas mostra a atividade de leitura dos últimos sete dias registrada neste aparelho.
 

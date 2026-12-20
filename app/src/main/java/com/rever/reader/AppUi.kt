@@ -8,11 +8,17 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.StyleSpan
 import android.view.Gravity
 import android.view.View
 import android.view.Window
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.CheckBox
+import android.widget.HorizontalScrollView
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -31,6 +37,9 @@ internal class AppUi(private val activity: Activity, dark: Boolean) {
     val muted = if (dark) 0xFFAFBBD0.toInt() else 0xFF51627A.toInt()
     val accent = 0xFF3277DD.toInt()
     val accentInk = if (dark) 0xFF94BEFF.toInt() else 0xFF235CAC.toInt()
+
+    val dangerInk = if (dark) 0xFFFF9A9D.toInt() else 0xFFB82939.toInt()
+    val dangerFill = if (dark) 0xFF612F3C.toInt() else 0xFFA4253A.toInt()
 
     fun dp(size: Int) = (size * activity.resources.displayMetrics.density).roundToInt()
 
@@ -247,6 +256,149 @@ internal class AppUi(private val activity: Activity, dark: Boolean) {
         scroll.layoutParams.height = scroll.measuredHeight
         showPanel(dialog, sheet, centered)
     }
+
+
+    data class Action(val title: String, val primary: Boolean = false, val danger: Boolean = false,
+                      val icon: Int = 0, val run: (Dialog) -> Unit = { it.dismiss() })
+
+    fun prompt(title: String, detail: String = "", icon: Int = 0, centered: Boolean = false,
+               content: View? = null, actions: List<Action> = listOf(Action("Fechar"))): Dialog {
+        val dialog = panelDialog()
+        val panel = column().apply {
+            background = shape(surface, if (centered) 19 else 24, line = true)
+            setPadding(dp(18), dp(if (centered) 18 else 9), dp(18), dp(14))
+        }
+        if (!centered) panel.addView(View(activity).apply {
+            background = shape(outline, 3)
+        }, LinearLayout.LayoutParams(dp(36), dp(4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = dp(12)
+        })
+        val header = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+        if (icon != 0) header.addView(ImageView(activity).apply {
+            setImageResource(icon)
+            setColorFilter(if (actions.any { it.danger }) dangerInk else accentInk)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = shape(raised, 10, line = true)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(10) })
+        header.addView(column().apply {
+            addView(label(title, 21f, bold = true))
+            if (detail.isNotEmpty()) append(this, label(detail, 14f, muted), gap = 3)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        panel.addView(header)
+        if (content != null) {
+            if (!centered) append(panel, line(), height = 1, gap = 12)
+            val maxHeight = (activity.resources.displayMetrics.heightPixels * if (centered) .44f else .62f).roundToInt()
+            val scroll = object : ScrollView(activity) {
+                override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                    val limit = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) maxHeight
+                        else minOf(maxHeight, MeasureSpec.getSize(heightMeasureSpec))
+                    super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST))
+                }
+            }
+            scroll.addView(content)
+            panel.addView(scroll, LinearLayout.LayoutParams(-1, -2, 1f).apply { topMargin = dp(11) })
+        }
+        if (!centered) append(panel, line(), height = 1, gap = 12)
+        val footer = LinearLayout(activity).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
+        for (item in actions) {
+            val view = button(item.title, item.icon, primary = item.primary) { item.run(dialog) }
+            if (item.danger) view.background = touch(dangerFill, 10, line = true)
+            if (item.danger) view.setTextColor(Color.WHITE)
+            footer.addView(view, LinearLayout.LayoutParams(-2, -2).apply {
+                marginStart = dp(6)
+                view.minimumHeight = dp(42)
+            })
+        }
+        append(panel, HorizontalScrollView(activity).apply {
+            isFillViewport = true
+            isHorizontalScrollBarEnabled = false
+            addView(footer, android.widget.FrameLayout.LayoutParams(-1, -2))
+        }, gap = 12)
+        panel.isFocusableInTouchMode = true
+        panel.requestFocus()
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+        showPanel(dialog, panel, centered)
+        return dialog
+    }
+
+    fun confirm(title: String, message: String, actionTitle: String, icon: Int, danger: Boolean = true, run: () -> Unit) {
+        prompt(title, icon = icon, centered = true, content = label(message, 15f, muted),
+            actions = listOf(Action("Cancelar"), Action(actionTitle, primary = !danger, danger = danger) {
+                it.dismiss()
+                run()
+            }))
+    }
+
+    fun field(hint: String = "", value: String = "", type: Int = InputType.TYPE_CLASS_TEXT,
+              multiline: Boolean = false) = EditText(activity).apply {
+        inputType = if (multiline) type or InputType.TYPE_TEXT_FLAG_MULTI_LINE else type
+        if (!multiline) maxLines = 1
+        id = View.generateViewId()
+        this.hint = hint
+        setText(value)
+        setTextColor(ink)
+        setHintTextColor(muted)
+        textSize = 15f
+        gravity = if (multiline) Gravity.TOP else Gravity.CENTER_VERTICAL
+        minHeight = dp(if (multiline) 86 else 46)
+        setPadding(dp(11), dp(8), dp(11), dp(8))
+        background = shape(backgroundColor(), 10, line = true)
+    }
+
+    fun labeledField(title: String, input: EditText) = column().apply {
+        addView(label(title, 13f, muted, bold = true).apply { labelFor = input.id })
+        append(this, input, gap = 5)
+    }
+
+    val choiceTint = ColorStateList(
+        arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(accent, muted))
+
+    fun check(title: String, checked: Boolean = false) = CheckBox(activity).apply {
+        text = title
+        isChecked = checked
+        setTextColor(ink)
+        buttonTintList = choiceTint
+        minHeight = dp(43)
+        setPadding(dp(8), dp(4), dp(8), dp(4))
+        background = touch(backgroundColor(), line = true)
+    }
+
+    fun option(title: String, resource: Int, detail: String = "", action: () -> Unit) =
+        settingsRow(title, detail, resource, action = action).apply {
+            minimumHeight = dp(46)
+            background = touch(backgroundColor(), line = true)
+        }
+
+    fun document(markdown: String) = column().apply {
+        fun inline(line: String): CharSequence {
+            val formatted = SpannableStringBuilder()
+            line.split("**").forEachIndexed { i, text ->
+                val start = formatted.length
+                formatted.append(text)
+                if (i % 2 == 1 && text.isNotEmpty())
+                    formatted.setSpan(StyleSpan(Typeface.BOLD), start, formatted.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            return formatted
+        }
+        markdown.trim().split(Regex("\n\\s*\n")).forEach { paragraphs ->
+            paragraphs.lines().filter { it.isNotBlank() }.forEachIndexed { index, raw ->
+                val line = raw.trim()
+                val heading = line.startsWith("#") && line.trimStart('#').startsWith(" ")
+                if (line != "# Rever") {
+                    val display = if (heading) line.trimStart('#').trimStart() else if (line.startsWith("- "))
+                        "• " + line.drop(2) else line
+                    append(this, label("", if (heading) 17f else 14f, if (heading) ink else muted, heading).apply {
+                        text = inline(display)
+                        setLineSpacing(dp(2).toFloat(), 1f)
+                    }, gap = if (index == 0) 10 else 3)
+                }
+            }
+        }
+    }
+
 
     private fun backgroundColor() = background
 }

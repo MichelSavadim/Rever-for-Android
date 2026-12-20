@@ -1074,7 +1074,7 @@ class MainActivity : Activity() {
         addDrawerAction(tools, "Lista de exceções", R.drawable.ic_reader_alert) { closePanel(); showAudioExceptions() }
         addDrawerAction(tools, "Pronúncia", R.drawable.ic_reader_voice) {
             closePanel()
-            PronunciationDialog.show(this, library, book.folder) {
+            PronunciationDialog.show(this, AppUi(this, darkMode()), library, book.folder) {
                 queueStorageSync()
                 queueReverSync(immediate = true)
             }
@@ -1340,14 +1340,29 @@ class MainActivity : Activity() {
         fun sortLabel() = "Ordenar: " + if (sortKey == "name_asc") "Nome (A–Z)"
             else if (sortKey == "name_desc") "Nome (Z–A)" else librarySortLabels[librarySortKeys.indexOf(sortKey)]
         sortButton = ui.button(sortLabel(), R.drawable.ic_app_sort) {
-            AlertDialog.Builder(this).setTitle("Ordenar biblioteca")
-                .setSingleChoiceItems(librarySortLabels, librarySortKeys.indexOf(sortKey)) { dialog, position ->
+            val choices = ui.column()
+            librarySortLabels.forEachIndexed { position, label ->
+                choices.addView(android.widget.RadioButton(this).apply {
+                    text = label
+                    isChecked = librarySortKeys[position] == sortKey
+                    setTextColor(ui.ink)
+                    buttonTintList = ui.choiceTint
+                    minHeight = dp(44)
+                    setPadding(dp(8), 0, dp(8), 0)
+                    background = ui.touch(if (isChecked) ui.raised else ui.background, line = true)
+                })
+            }
+            val dialog = ui.prompt("Ordenar biblioteca", "Escolha a ordem dos PDFs.", content = choices,
+                actions = listOf(AppUi.Action("Cancelar")))
+            librarySortKeys.indices.forEach { position ->
+                choices.getChildAt(position).setOnClickListener {
                     sortKey = librarySortKeys[position]
                     preferences.edit().putString("library_sort", sortKey).apply()
                     sortButton.text = sortLabel()
                     refreshLibrary(searchField.text.toString())
                     dialog.dismiss()
-                }.setNegativeButton("Cancelar", null).show()
+                }
+            }
         }.apply {
             textSize = 12f
             maxLines = 2
@@ -1365,8 +1380,8 @@ class MainActivity : Activity() {
             addView(sortButton, LinearLayout.LayoutParams(0, dp(36), 1f))
             addView(count, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
         }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; visibility = View.GONE }
-        screen.addView(HorizontalScrollView(this).apply { addView(actions) })
+        val actions = ui.card().apply { visibility = View.GONE }
+        ui.append(screen, actions, gap = 0)
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         screen.addView(ScrollView(this).apply {
             isFillViewport = true
@@ -1409,14 +1424,41 @@ class MainActivity : Activity() {
             actions.visibility = if (selectedBooks.isEmpty()) View.GONE else View.VISIBLE
             actions.removeAllViews()
             if (selectedBooks.isNotEmpty()) {
-                actions.addView(button("Adicionar categoria") { showCategoryPicker(selectedBooks) })
-            }
-            if (selected != null) {
-                actions.addView(button("Abrir") { showBook(selected) })
-                actions.addView(button("Ir para a pasta") { showBookFiles(selected) })
-                actions.addView(button("Apagar") { confirmDeleteBook(selected) })
-                actions.addView(button("Renomear") { renameBook(selected) })
-                actions.addView(button("Compartilhar") { shareFile(selected.pdf) })
+                val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                val title = if (selectedBooks.size == 1) "1 PDF selecionado" else "${selectedBooks.size} PDFs selecionados"
+                header.addView(ui.label(title, 14f, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+                header.addView(ui.icon(R.drawable.ic_reader_close, "Encerrar seleção") {
+                    librarySelections.clear()
+                    refresh(query)
+                }, LinearLayout.LayoutParams(dp(36), dp(34)))
+                actions.addView(header)
+                val firstRow = LinearLayout(this)
+                val secondRow = LinearLayout(this)
+                fun action(row: LinearLayout, label: String, icon: Int, weight: Float = 1f,
+                           primary: Boolean = false, danger: Boolean = false, run: () -> Unit) {
+                    row.addView(ui.button(label, icon, primary = primary, action = run).apply {
+                        textSize = 12f
+                        maxLines = 2
+                        gravity = Gravity.CENTER
+                        setPadding(dp(5), 0, dp(5), 0)
+                        if (danger) {
+                            background = ui.touch(ui.dangerFill, 10, line = true)
+                            setTextColor(Color.WHITE)
+                        }
+                    }, LinearLayout.LayoutParams(0, dp(41), weight).apply { marginEnd = dp(3) })
+                }
+                if (selected != null) {
+                    action(firstRow, "Abrir", R.drawable.ic_reader_page, primary = true) { showBook(selected) }
+                    action(firstRow, "Ir para a pasta", R.drawable.ic_reader_folder, 1.25f) { showBookFiles(selected) }
+                    action(secondRow, "Renomear", R.drawable.ic_app_edit) { renameBook(selected) }
+                    action(secondRow, "Compartilhar", R.drawable.ic_app_share, 1.25f) { shareFile(selected.pdf) }
+                    action(secondRow, "Apagar", R.drawable.ic_app_trash, danger = true) { confirmDeleteBook(selected) }
+                }
+                action(firstRow, "Adicionar categoria", R.drawable.ic_reader_add, 1.45f) {
+                    showCategoryPicker(selectedBooks)
+                }
+                actions.addView(firstRow)
+                if (selected != null) ui.append(actions, secondRow, gap = 4)
             }
             fun bindBook(view: View, book: Book) {
                 view.setOnClickListener {
@@ -1497,7 +1539,7 @@ class MainActivity : Activity() {
         val audio = section("Áudio e Narração")
         row(audio, "Narração", "Motor, idioma e voz selecionada", R.drawable.ic_reader_voice) { showNarrationSettings() }
         row(audio, "Pronúncia", "Regras de pronúncia na leitura", R.drawable.ic_app_pronunciation) {
-            PronunciationDialog.show(this, library, activeBook?.folder) {
+            PronunciationDialog.show(this, AppUi(this, darkMode()), library, activeBook?.folder) {
                 queueStorageSync()
                 queueReverSync(immediate = true)
             }
@@ -1837,20 +1879,18 @@ class MainActivity : Activity() {
         val cache = ui.card()
         cache.addView(ui.heading("Cache"))
         ui.append(cache, ui.button("Limpar o cache dos PDFs", R.drawable.ic_app_trash) {
-            AlertDialog.Builder(this).setTitle("Limpar o cache dos PDFs?")
-                .setMessage("Os arquivos temporários serão removidos e poderão ser recriados quando necessário.")
-                .setNegativeButton("Cancelar", null)
-                .setPositiveButton("Limpar") { _, _ ->
-                    io.execute {
-                        val removed = pdfCacheFiles().map { it.deleteRecursively() }.all { it }
-                        runOnUiThread {
-                            viewer.clearRenderCache()
-                            Toast.makeText(this, if (removed) "Cache limpo." else "Parte do cache não pôde ser limpa.",
-                                Toast.LENGTH_LONG).show()
-                            if (screenMode == "data_settings") showDataSettings()
-                        }
+            ui.confirm("Limpar o cache dos PDFs?",
+                "Os arquivos temporários serão removidos e poderão ser recriados quando necessário.", "Limpar cache", R.drawable.ic_app_trash) {
+                io.execute {
+                    val removed = pdfCacheFiles().map { it.deleteRecursively() }.all { it }
+                    runOnUiThread {
+                        viewer.clearRenderCache()
+                        Toast.makeText(this, if (removed) "Cache limpo." else "Parte do cache não pôde ser limpa.",
+                            Toast.LENGTH_LONG).show()
+                        if (screenMode == "data_settings") showDataSettings()
                     }
-                }.show()
+                }
+            }
         }, 44)
         val cacheSize = ui.label("Calculando cache…", 12f, ui.muted)
         ui.append(cache, cacheSize)
@@ -1908,13 +1948,19 @@ class MainActivity : Activity() {
             memberships.all { categories[index].id in it }
         }
         val changed = BooleanArray(categories.size)
-        AlertDialog.Builder(this).setTitle("Adicionar categoria")
-            .setMultiChoiceItems(categories.map { it.name }.toTypedArray(), checked) { _, index, enabled ->
-                checked[index] = enabled
-                changed[index] = true
-            }
-            .setNegativeButton("Cancelar", null)
-            .setPositiveButton("Salvar") { _, _ ->
+        val ui = AppUi(this, darkMode())
+        val choices = ui.column()
+        categories.forEachIndexed { index, category ->
+            ui.append(choices, ui.check(category.name, checked[index]).apply {
+                setOnCheckedChangeListener { _, enabled ->
+                    checked[index] = enabled
+                    changed[index] = true
+                }
+            }, gap = 4)
+        }
+        val title = books.singleOrNull()?.title ?: "${books.size} PDFs selecionados"
+        ui.prompt("Adicionar categoria", title, content = choices,
+            actions = listOf(AppUi.Action("Cancelar"), AppUi.Action("Salvar", primary = true) { dialog ->
                 try {
                     books.forEach { book ->
                         val ids = categoryStore.membership(book.folder).toMutableSet()
@@ -1931,11 +1977,12 @@ class MainActivity : Activity() {
                         getPreferences(MODE_PRIVATE).edit()
                             .putString("library_category", categories[firstAdded].id).apply()
                     }
+                    dialog.dismiss()
                     showLibrary()
                 } catch (error: Exception) {
                     Toast.makeText(this, error.message ?: "Falha ao salvar categorias", Toast.LENGTH_LONG).show()
                 }
-            }.show()
+            }))
     }
 
     private fun showCategories() {
@@ -1982,17 +2029,15 @@ class MainActivity : Activity() {
             }
             action(R.drawable.ic_app_edit, "Editar ${category.name}", ui.accentInk) { showCategoryDialog(category) }
             action(R.drawable.ic_app_trash, "Excluir ${category.name}", 0xFFED7379.toInt()) {
-                AlertDialog.Builder(this).setTitle("Excluir ${category.name}?")
-                    .setMessage("Os PDFs dessa categoria voltarão para Padrão se não pertencerem a outra categoria.")
-                    .setNegativeButton("Cancelar", null)
-                    .setPositiveButton("Excluir") { _, _ ->
-                        try {
-                            categoryStore.delete(category.id)
-                            showCategories()
-                        } catch (error: Exception) {
-                            Toast.makeText(this, error.message ?: "Falha ao excluir categoria", Toast.LENGTH_LONG).show()
-                        }
-                    }.show()
+                ui.confirm("Excluir ${category.name}?",
+                    "Os PDFs dessa categoria voltarão para Padrão se não pertencerem a outra categoria.", "Excluir categoria", R.drawable.ic_app_trash) {
+                    try {
+                        categoryStore.delete(category.id)
+                        showCategories()
+                    } catch (error: Exception) {
+                        Toast.makeText(this, error.message ?: "Falha ao excluir categoria", Toast.LENGTH_LONG).show()
+                    }
+                }
             }
             action(R.drawable.ic_reader_up, "Mover ${category.name} para cima", ui.ink, index > 0) { move(category, index - 1) }
             action(R.drawable.ic_reader_down, "Mover ${category.name} para baixo", ui.ink, index < categories.lastIndex) {
@@ -2025,20 +2070,13 @@ class MainActivity : Activity() {
     }
 
     private fun showCategoryDialog(existing: BookCategory?) {
-        val input = EditText(this).apply {
-            hint = "Nome da categoria"
-            isSingleLine = true
-            setText(existing?.name.orEmpty())
-            selectAll()
-        }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(if (existing == null) "Adicionar categoria" else "Editar categoria")
-            .setView(input)
-            .setNegativeButton("Cancelar", null)
-            .setPositiveButton(if (existing == null) "Adicionar" else "Salvar", null)
-            .create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        val ui = AppUi(this, darkMode())
+        val input = ui.field(hint = "Ex.: Leituras de estudo", value = existing?.name.orEmpty())
+        val title = if (existing == null) "Nova categoria" else "Editar categoria"
+        val icon = if (existing == null) R.drawable.ic_reader_add else R.drawable.ic_app_edit
+        val action = if (existing == null) "Adicionar" else "Salvar"
+        ui.prompt(title, icon = icon, centered = true, content = ui.labeledField("Nome da categoria", input),
+            actions = listOf(AppUi.Action("Cancelar"), AppUi.Action(action, primary = true) { dialog ->
                 try {
                     if (existing == null) {
                         val added = categoryStore.add(input.text.toString())
@@ -2056,9 +2094,7 @@ class MainActivity : Activity() {
                 } catch (error: Exception) {
                     input.error = error.message ?: "Nome inválido"
                 }
-            }
-        }
-        dialog.show()
+            }))
     }
 
     private fun leaveCategories() {
@@ -2159,14 +2195,8 @@ class MainActivity : Activity() {
     private fun showReadme() {
         val readme = try { assets.open("README.md").bufferedReader().use { it.readText() } }
             catch (_: Exception) { "Rever — leitor de PDF com narração do Android." }
-        AlertDialog.Builder(this).setTitle("Sobre o Rever")
-            .setView(ScrollView(this).apply {
-                addView(TextView(this@MainActivity).apply {
-                    text = readme
-                    textSize = 14f
-                    setPadding(dp(18), dp(12), dp(18), dp(12))
-                })
-            }).setPositiveButton("Fechar", null).show()
+        val ui = AppUi(this, darkMode())
+        ui.prompt("Sobre o Rever", "Leitor de PDFs com narração", content = ui.document(readme))
     }
 
     private fun showDeveloperOptions() {
@@ -2371,15 +2401,13 @@ class MainActivity : Activity() {
         content.addView(ui.line())
         val footer = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         if (reports.isNotEmpty()) footer.addView(ui.button("Limpar logs", line = false) {
-            AlertDialog.Builder(this).setTitle("Limpar relatórios de falha?")
-                .setMessage("Os relatórios listados serão apagados deste aparelho.")
-                .setNegativeButton("Cancelar", null)
-                .setPositiveButton("Limpar") { _, _ ->
-                    val ok = reports.map { !it.exists() || it.delete() }.all { it }
-                    dialog.dismiss()
-                    if (!ok) Toast.makeText(this, "Alguns relatórios não puderam ser apagados.", Toast.LENGTH_LONG).show()
-                    showCrashReports()
-                }.show()
+            ui.confirm("Limpar relatórios de falha?",
+                "Os relatórios listados serão apagados deste aparelho.", "Limpar relatórios", R.drawable.ic_app_trash) {
+                val ok = reports.map { !it.exists() || it.delete() }.all { it }
+                dialog.dismiss()
+                if (!ok) Toast.makeText(this, "Alguns relatórios não puderam ser apagados.", Toast.LENGTH_LONG).show()
+                showCrashReports()
+            }
         }.apply { setTextColor(if (darkMode()) 0xFFFF8E93.toInt() else 0xFFB82939.toInt()) },
             LinearLayout.LayoutParams(-2, dp(44)))
         footer.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
@@ -2424,8 +2452,10 @@ class MainActivity : Activity() {
         val notes = preferences.getString("current_changelog_body", null)
             ?.takeIf { preferences.getString("current_changelog_version", null) == installedVersion() }
             ?: currentChangelog()
-        AlertDialog.Builder(this).setTitle("O que há de novo — ${installedVersion()}")
-            .setMessage(notes).setPositiveButton("Fechar", null).show()
+        val ui = AppUi(this, darkMode())
+        val date = assets.open("release-date.txt").bufferedReader().use { it.readText().trim() }
+            .split("-").reversed().joinToString("/")
+        ui.prompt("O que há de novo", "Rever ${installedVersion()} · $date", content = ui.document(notes))
     }
 
     private fun requestNotificationPermission() {
@@ -2797,6 +2827,10 @@ class MainActivity : Activity() {
             gravity = if (grid) Gravity.CENTER_HORIZONTAL else Gravity.CENTER_VERTICAL
             setPadding(dp(10), dp(10), dp(10), dp(8))
             background = ui.touch(if (selected) ui.raised else ui.surface, radius = 12, line = true)
+            if (selected) foreground = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), ui.accentInk)
+            }
             isSelected = selected
         }
         val artwork = File(book.folder, "thumbnail.png")
@@ -2825,15 +2859,29 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(-1, dp(5)).apply { topMargin = dp(5) })
         card.addView(description, if (grid) LinearLayout.LayoutParams(-1, -2)
             else LinearLayout.LayoutParams(0, -2, 1f))
+        if (selected) return FrameLayout(this).apply {
+            addView(card, FrameLayout.LayoutParams(-1, -1))
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_app_check)
+                setColorFilter(Color.WHITE)
+                setPadding(dp(3), dp(3), dp(3), dp(3))
+                background = ui.shape(ui.accent, 12)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, FrameLayout.LayoutParams(dp(21), dp(21), Gravity.TOP or Gravity.END).apply {
+                topMargin = dp(5)
+                marginEnd = dp(5)
+            })
+            isSelected = true
+        }
         return card
     }
 
     private fun createLibraryCategory() {
-        val input = AppUi(this, darkMode()).search().apply { hint = "Nome da categoria" }
-        val dialog = AlertDialog.Builder(this).setTitle("Nova categoria").setView(input)
-            .setNegativeButton("Cancelar", null).setPositiveButton("Criar", null).create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        val ui = AppUi(this, darkMode())
+        val input = ui.field(hint = "Ex.: Leituras de estudo")
+        ui.prompt("Nova categoria", icon = R.drawable.ic_reader_add, centered = true,
+            content = ui.labeledField("Nome da categoria", input),
+            actions = listOf(AppUi.Action("Cancelar"), AppUi.Action("Criar", primary = true) { dialog ->
                 try {
                     val category = categoryStore.add(input.text.toString())
                     getPreferences(MODE_PRIVATE).edit().putString("library_category", category.id).apply()
@@ -2844,9 +2892,7 @@ class MainActivity : Activity() {
                 } catch (error: Exception) {
                     input.error = error.message ?: "Nome inválido"
                 }
-            }
-        }
-        dialog.show()
+            }))
     }
 
     private fun readPercent(book: Book, reading: ReadingStats.BookProgress?): Int = when {
@@ -2878,43 +2924,40 @@ class MainActivity : Activity() {
     }
 
     private fun promptPage() {
-        val book = activeBook ?: return
+        if (activeBook == null) return
         closePanel()
-        val input = android.widget.EditText(this).apply {
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            setText(currentPage.toString())
-            selectAll()
-        }
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Ir para página (1–${book.pageCount})")
-            .setView(input)
-            .setPositiveButton("Ir") { _, _ ->
-                val target = input.text.toString().toIntOrNull()
-                if (target != null && target in 1..book.pageCount) viewer.showPage(target)
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
+        promptReaderPage(play = false)
     }
 
     private fun promptPageAudio() {
+        promptReaderPage(play = true)
+    }
+
+    private fun promptReaderPage(play: Boolean) {
         val book = activeBook ?: return
-        val input = EditText(this).apply {
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            hint = "1–${book.pageCount}"
-        }
-        AlertDialog.Builder(this).setTitle("Reproduzir a partir da página")
-            .setView(input)
-            .setPositiveButton("Reproduzir") { _, _ ->
-                val pageNumber = input.text.toString().toIntOrNull()
-                if (pageNumber != null && pageNumber in 1..book.pageCount) {
-                    val index = paragraphs.indexOfFirst {
-                        it.page >= pageNumber && NarrationFiles.automaticSpeech(it, ignoredTexts, audioExceptions)
-                    }
-                    if (index >= 0) startParagraph(index)
+        val ui = AppUi(this, darkMode())
+        val input = ui.field(hint = "1–${book.pageCount}", value = if (play) "" else currentPage.toString(),
+            type = android.text.InputType.TYPE_CLASS_NUMBER)
+        val action = if (play) "Reproduzir" else "Ir para página"
+        ui.prompt(if (play) "Reproduzir a partir da página" else action,
+            if (play) "Escolha onde a narração vai começar." else "Escolha uma página entre 1 e ${book.pageCount}.",
+            icon = if (play) R.drawable.ic_reader_play else R.drawable.ic_reader_page, centered = true,
+            content = ui.labeledField("Número da página", input),
+            actions = listOf(AppUi.Action("Cancelar"), AppUi.Action(action, primary = true,
+                icon = if (play) R.drawable.ic_reader_play else 0) { dialog ->
+                val target = input.text.toString().toIntOrNull()
+                if (target == null || target !in 1..book.pageCount) {
+                    input.error = "Informe uma página entre 1 e ${book.pageCount}."
+                } else {
+                    dialog.dismiss()
+                    if (play) {
+                        val index = paragraphs.indexOfFirst {
+                            it.page >= target && NarrationFiles.automaticSpeech(it, ignoredTexts, audioExceptions)
+                        }
+                        if (index >= 0) startParagraph(index)
+                    } else viewer.showPage(target)
                 }
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
+            }))
     }
 
     private fun choosePdf() {
@@ -2962,30 +3005,28 @@ class MainActivity : Activity() {
         }
         if (resultCode == RESULT_OK && requestCode == restoreBackupRequest) {
             val uri = data?.data ?: return
-            AlertDialog.Builder(this).setTitle("Restaurar backup?")
-                .setMessage("Os dados atuais da biblioteca serão substituídos pelos dados do backup selecionado.")
-                .setNegativeButton("Cancelar", null)
-                .setPositiveButton("Restaurar") { _, _ ->
-                    showLibrary()
-                    Toast.makeText(this, "Restaurando backup…", Toast.LENGTH_SHORT).show()
-                    io.execute {
-                        try {
-                            contentResolver.openInputStream(uri)!!.use(backup::restoreFrom)
-                            val syncError = try { location.replaceRemote(); null }
-                                catch (error: Exception) { error }
-                            runOnUiThread {
-                                showDataSettings()
-                                Toast.makeText(this,
-                                    if (syncError == null) "Backup restaurado."
-                                    else "Backup restaurado, mas não foi possível sincronizar a pasta: ${syncError.message}",
-                                    Toast.LENGTH_LONG).show()
-                            }
-                        } catch (error: Exception) {
-                            runOnUiThread { Toast.makeText(this,
-                                "Falha na restauração: ${error.message}", Toast.LENGTH_LONG).show() }
+            AppUi(this, darkMode()).confirm("Restaurar backup?",
+                "Os dados atuais da biblioteca serão substituídos pelos dados do backup selecionado.", "Restaurar", R.drawable.ic_app_refresh, danger = false) {
+                showLibrary()
+                Toast.makeText(this, "Restaurando backup…", Toast.LENGTH_SHORT).show()
+                io.execute {
+                    try {
+                        contentResolver.openInputStream(uri)!!.use(backup::restoreFrom)
+                        val syncError = try { location.replaceRemote(); null }
+                            catch (error: Exception) { error }
+                        runOnUiThread {
+                            showDataSettings()
+                            Toast.makeText(this,
+                                if (syncError == null) "Backup restaurado."
+                                else "Backup restaurado, mas não foi possível sincronizar a pasta: ${syncError.message}",
+                                Toast.LENGTH_LONG).show()
                         }
+                    } catch (error: Exception) {
+                        runOnUiThread { Toast.makeText(this,
+                            "Falha na restauração: ${error.message}", Toast.LENGTH_LONG).show() }
                     }
-                }.show()
+                }
+            }
             return
         }
         if (requestCode == saveExportRequest && resultCode == RESULT_OK) {
@@ -3483,100 +3524,82 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Aguarde ou cancele a exportação atual.", Toast.LENGTH_LONG).show()
             return
         }
-        val form = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), dp(8))
-        }
-        form.addView(TextView(this).apply {
-            text = selected.text.take(300)
-            setTextColor(Color.DKGRAY)
-        })
-        val byText = android.widget.CheckBox(this).apply {
-            text = "Pelo texto: todos que contenham esta sequência exata"
-            setTextColor(Color.DKGRAY)
-        }
-        val byPosition = android.widget.CheckBox(this).apply {
-            text = "Pela posição: todos nesta posição das páginas"
-            setTextColor(Color.DKGRAY)
-        }
-        form.addView(byText)
-        form.addView(byPosition)
-        form.addView(TextView(this).apply {
-            text = "Sem marcar opções, somente este parágrafo será ignorado."
-            setTextColor(Color.DKGRAY)
-        })
-        AlertDialog.Builder(this).setTitle("Adicionar exceção")
-            .setView(form)
-            .setPositiveButton("Adicionar") { _, _ ->
+        val ui = AppUi(this, darkMode())
+        val form = ui.column()
+        ui.append(form, ui.card().apply {
+            addView(ui.label("Parágrafo selecionado", 12f, ui.accentInk))
+            ui.append(this, ui.label(selected.text.take(300), 14f), gap = 5)
+        }, gap = 0)
+        val byText = ui.check("Aplicar pelo texto · mesma sequência")
+        val byPosition = ui.check("Aplicar pela posição · mesma posição nas páginas")
+        ui.append(form, byText)
+        ui.append(form, byPosition, gap = 4)
+        ui.append(form, ui.label("Sem marcar opções, somente o parágrafo selecionado será ignorado.", 13f, ui.muted))
+        ui.prompt("Adicionar exceção", "Ignore trechos durante a narração.", content = form,
+            actions = listOf(AppUi.Action("Cancelar"), AppUi.Action("Adicionar", primary = true) { dialog ->
+                dialog.dismiss()
                 val count = exceptions.add(selected, paragraphs, byText.isChecked, byPosition.isChecked)
                 refreshExceptionsAfterChange()
                 Toast.makeText(this, "$count parágrafo(s) adicionado(s).", Toast.LENGTH_LONG).show()
-            }
-            .setNegativeButton("Cancelar", null).show()
+            }))
     }
 
     private fun showAudioExceptions() {
         val exceptions = audioExceptions ?: return
         val matches = paragraphs.filter { exceptions.contains(it, ignoredTexts) }
-        val list = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+        val ui = AppUi(this, darkMode())
+        val list = ui.column()
+        fun showEmpty() {
+            list.addView(ui.card().apply {
+                gravity = Gravity.CENTER
+                addView(ui.heading("Nenhuma exceção cadastrada", R.drawable.ic_reader_alert))
+                ui.append(this, ui.label("Os parágrafos marcados para pular na narração aparecerão aqui.",
+                    13f, ui.muted).apply { gravity = Gravity.CENTER }, gap = 6)
+            })
         }
-        if (matches.isEmpty()) list.addView(TextView(this).apply {
-            text = "Nenhum parágrafo marcado como exceção."
-            setTextColor(Color.DKGRAY)
-        })
+        if (matches.isEmpty()) showEmpty()
         for (paragraph in matches) {
             val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                background = ui.shape(ui.background, line = true)
+                setPadding(dp(10), dp(4), dp(4), dp(4))
             }
-            row.addView(TextView(this).apply {
-                text = "Pág. ${paragraph.page}, §${paragraph.index}: ${paragraph.text.take(170)}"
-                setTextColor(Color.DKGRAY)
-                setPadding(0, dp(8), dp(8), dp(8))
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(button("X") {
+            row.addView(ui.label("Pág. ${paragraph.page}, §${paragraph.index}: ${paragraph.text.take(170)}", 14f),
+                LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(ui.icon(R.drawable.ic_app_trash, "Remover exceção") {
                 if (exporting) {
                     Toast.makeText(this, "Aguarde ou cancele a exportação atual.", Toast.LENGTH_LONG).show()
-                    return@button
+                } else {
+                    exceptions.remove(paragraph)
+                    list.removeView(row)
+                    if (list.childCount == 0) showEmpty()
+                    refreshExceptionsAfterChange()
                 }
-                exceptions.remove(paragraph)
-                list.removeView(row)
-                refreshExceptionsAfterChange()
-            })
-            list.addView(row)
+            }.apply { setColorFilter(ui.dangerInk) }, LinearLayout.LayoutParams(dp(44), dp(44)))
+            ui.append(list, row, gap = 4)
         }
-        AlertDialog.Builder(this).setTitle("Lista de Exceções")
-            .setView(ScrollView(this).apply { addView(list) })
-            .setPositiveButton("Fechar", null).show()
+        ui.prompt("Lista de exceções", activeBook?.title.orEmpty(), content = list)
     }
 
     private fun showExportDialog() {
         val book = activeBook ?: return
         if (exporting) return
         closePanel()
-        val form = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), 0, dp(20), 0)
+        val ui = AppUi(this, darkMode())
+        val form = ui.column()
+        val number = android.text.InputType.TYPE_CLASS_NUMBER
+        val start = ui.field(value = "1", type = number)
+        val end = ui.field(value = book.pageCount.toString(), type = number)
+        val count = ui.heading("", R.drawable.ic_reader_page).apply {
+            setTextColor(ui.accentInk)
+            background = ui.shape(ui.raised, 10)
+            setPadding(dp(10), dp(9), dp(10), dp(9))
         }
-        val start = EditText(this).apply {
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            setText("1")
-            hint = "Página inicial"
-        }
-        val end = EditText(this).apply {
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            setText(book.pageCount.toString())
-            hint = "Página final"
-        }
-        val count = TextView(this).apply { textSize = 14f; setTextColor(Color.DKGRAY) }
         val update = {
             val first = start.text.toString().toIntOrNull()
             val last = end.text.toString().toIntOrNull()
             count.text = if (first != null && last != null && first in 1..book.pageCount &&
-                last in first..book.pageCount) "${last - first + 1} página(s) selecionada(s)"
-                else "Intervalo inválido"
+                last in first..book.pageCount) "${last - first + 1} página(s) selecionada(s)" else "Intervalo inválido"
         }
         val watcher = object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -3585,18 +3608,16 @@ class MainActivity : Activity() {
         }
         start.addTextChangedListener(watcher)
         end.addTextChangedListener(watcher)
-        form.addView(start)
-        form.addView(end)
-        form.addView(count)
+        form.addView(LinearLayout(this).apply {
+            addView(ui.labeledField("Página inicial", start), LinearLayout.LayoutParams(0, -2, 1f)
+                .apply { marginEnd = dp(8) })
+            addView(ui.labeledField("Página final", end), LinearLayout.LayoutParams(0, -2, 1f))
+        })
+        ui.append(form, count)
         update()
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Gerar MP3")
-            .setView(form)
-            .setPositiveButton("Gerar", null)
-            .setNegativeButton("Cancelar", null)
-            .create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        ui.prompt("Gerar MP3", "Escolha o intervalo de páginas para exportar.", content = form,
+            actions = listOf(AppUi.Action("Cancelar"), AppUi.Action("Gerar MP3", primary = true,
+                icon = R.drawable.ic_app_download) { dialog ->
                 val first = start.text.toString().toIntOrNull()
                 val last = end.text.toString().toIntOrNull()
                 if (first != null && last != null && first in 1..book.pageCount && last in first..book.pageCount) {
@@ -3605,9 +3626,7 @@ class MainActivity : Activity() {
                 } else {
                     Toast.makeText(this, "Escolha um intervalo válido.", Toast.LENGTH_SHORT).show()
                 }
-            }
-        }
-        dialog.show()
+            }))
     }
 
     private fun startExport(book: Book, first: Int, last: Int) {
@@ -3726,15 +3745,31 @@ class MainActivity : Activity() {
     private fun showBookFiles(book: Book) {
         val files = book.folder.walkTopDown().filter { it.isFile && !it.name.endsWith(".tmp") }
             .sortedBy { it.relativeTo(book.folder).path }.toList()
-        val names = files.map { it.relativeTo(book.folder).path.replace('\\', '/') }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("Pasta interna: ${book.title}")
-            .setItems(names) { _, index ->
-                val file = files[index]
-                AlertDialog.Builder(this).setTitle(file.name)
-                    .setItems(arrayOf("Salvar fora do Rever", "Compartilhar")) { _, action ->
-                        if (action == 0) saveFile(file) else shareFile(file)
-                    }.show()
-            }.setPositiveButton("Fechar", null).show()
+        val ui = AppUi(this, darkMode())
+        val list = ui.column()
+        if (files.isEmpty()) list.addView(ui.label("Nenhum arquivo disponível.", 14f, ui.muted))
+        lateinit var dialog: android.app.Dialog
+        for (file in files) {
+            val name = file.relativeTo(book.folder).invariantSeparatorsPath
+            ui.append(list, ui.option(name, R.drawable.ic_reader_page) {
+                dialog.dismiss()
+                val choices = ui.column()
+                lateinit var options: android.app.Dialog
+                choices.addView(ui.option("Salvar fora do Rever", R.drawable.ic_app_download,
+                    "Escolher onde salvar uma cópia.") {
+                    options.dismiss()
+                    saveFile(file)
+                })
+                ui.append(choices, ui.option("Compartilhar", R.drawable.ic_app_share,
+                    "Abrir as opções de compartilhamento.") {
+                    options.dismiss()
+                    shareFile(file)
+                }, gap = 4)
+                options = ui.prompt("Ações do arquivo", file.name, content = choices,
+                    actions = listOf(AppUi.Action("Cancelar")))
+            }, gap = 4)
+        }
+        dialog = ui.prompt("Pasta interna", book.title, content = list)
     }
 
     private fun saveFile(source: File) {
@@ -3764,24 +3799,28 @@ class MainActivity : Activity() {
     }
 
     private fun renameBook(book: Book) {
-        val input = EditText(this).apply { setText(book.title); selectAll(); isSingleLine = true }
-        AlertDialog.Builder(this).setTitle("Renomear PDF").setView(input)
-            .setPositiveButton("Salvar") { _, _ ->
+        val ui = AppUi(this, darkMode())
+        val input = ui.field(value = book.title)
+        ui.prompt("Renomear PDF", icon = R.drawable.ic_app_edit, centered = true,
+            content = ui.labeledField("Nome do PDF", input),
+            actions = listOf(AppUi.Action("Cancelar"), AppUi.Action("Salvar", primary = true) { dialog ->
                 val name = input.text.toString().trim()
-                if (name.isNotEmpty()) {
+                if (name.isEmpty()) input.error = "Informe um nome"
+                else {
                     val file = File(book.folder, "book.json")
                     val data = JSONObject(file.readText(Charsets.UTF_8)).put("title", name)
                     writeTextAtomic(file, data.toString())
+                    dialog.dismiss()
                     librarySelection = null
                     showLibrary()
                 }
-            }.setNegativeButton("Cancelar", null).show()
+            }))
     }
 
     private fun confirmDeleteBook(book: Book) {
-        AlertDialog.Builder(this).setTitle("Apagar ${book.title}?")
-            .setMessage("O PDF, os áudios, os parágrafos, o tempo estimado e o ponto de leitura serão apagados do Rever.")
-            .setPositiveButton("Apagar") { _, _ ->
+        AppUi(this, darkMode()).confirm("Apagar PDF?",
+            "O PDF “${book.title}”, os áudios, os parágrafos, o tempo estimado e o ponto de leitura serão apagados do Rever.",
+            "Apagar PDF", R.drawable.ic_app_trash) {
                 if (book.folder.canonicalFile.parentFile == library.canonicalFile && !io.isShutdown) {
                     io.execute {
                         val deleted = book.folder.deleteRecursively()
@@ -3806,7 +3845,7 @@ class MainActivity : Activity() {
                         }
                     }
                 }
-            }.setNegativeButton("Cancelar", null).show()
+        }
     }
 
     private fun updatePageLabel() {

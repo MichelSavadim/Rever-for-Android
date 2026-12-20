@@ -1,18 +1,14 @@
 package com.rever.reader
 
 import android.app.Activity
-import android.app.AlertDialog
-import android.graphics.Color
-import android.widget.*
-import android.view.View
-import android.view.ViewGroup
+import android.widget.Toast
 import org.json.JSONObject
 import org.json.JSONArray
 import java.io.File
 import java.util.UUID
 
-object PronunciationDialog {
-    fun show(activity: Activity, library: File, book: File?, changed: () -> Unit) {
+internal object PronunciationDialog {
+    fun show(activity: Activity, ui: AppUi, library: File, book: File?, changed: () -> Unit) {
         if (book == null) {
             Toast.makeText(activity, "Abra um PDF para configurar suas pronúncias.", Toast.LENGTH_LONG).show()
             return
@@ -28,43 +24,53 @@ object PronunciationDialog {
             !value.optBoolean("deleted") && (book.name in values(value.optJSONArray("books")) ||
                 values(value.optJSONArray("categories")).any { name -> name.lowercase(java.util.Locale.ROOT) in inherited })
         }.sorted().toList()
-        if (ids.isEmpty()) { edit(activity, library, book, null, changed); return }
-        val labels = arrayOf("Nova lista para este PDF") + ids.map { lists.getJSONObject(it).getString("name") }
-        AlertDialog.Builder(activity).setTitle("Pronúncias deste PDF").setItems(labels) { _, selected ->
-            edit(activity, library, book, ids.getOrNull(selected - 1), changed)
-        }.setNegativeButton("Fechar", null).show()
+        if (ids.isEmpty()) {
+            edit(activity, ui, library, book, null, changed)
+            return
+        }
+        val options = ui.column()
+        lateinit var dialog: android.app.Dialog
+        ui.append(options, ui.option("Nova lista para este PDF", R.drawable.ic_reader_add) {
+            dialog.dismiss()
+            edit(activity, ui, library, book, null, changed)
+        }, gap = 0)
+        for (id in ids) {
+            ui.append(options, ui.option(lists.getJSONObject(id).getString("name"), R.drawable.ic_app_pronunciation) {
+                dialog.dismiss()
+                edit(activity, ui, library, book, id, changed)
+            }, gap = 4)
+        }
+        dialog = ui.prompt("Pronúncias deste PDF", bookTitle(book), content = options)
     }
-    private fun edit(activity: Activity, library: File, book: File, id: String?, changed: () -> Unit) {
+
+    private fun bookTitle(book: File): String = try {
+        JSONObject(File(book, "book.json").readText()).optString("title", "PDF")
+    } catch (_: Exception) { "PDF" }
+
+    private fun edit(activity: Activity, ui: AppUi, library: File, book: File, id: String?, changed: () -> Unit) {
         val store = Pronunciations(library)
         val old = store.read().optJSONObject("lists")?.optJSONObject(id ?: "") ?: JSONObject()
-        val form = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(35, 10, 35, 10) }
-        fun label(text: String) { form.addView(TextView(activity).apply { this.text = text; setTextColor(Color.DKGRAY) }) }
-        fun field(text: String, hint: String): EditText = EditText(activity).apply {
-            setText(text); this.hint = hint; setTextColor(Color.DKGRAY); setHintTextColor(Color.GRAY); form.addView(this)
-        }
-        val title = try { JSONObject(File(book, "book.json").readText()).optString("title", "PDF") }
-            catch (_: Exception) { "PDF" }
-        label("Pronúncias do PDF: $title")
-        val name = field(old.optString("name", "Pronúncias de $title"), "Nome da lista")
+        val form = ui.column()
+        val title = bookTitle(book)
+        val name = ui.field(value = old.optString("name", "Pronúncias de $title"))
+        form.addView(ui.labeledField("Nome da lista", name))
         fun values(array: JSONArray?): Set<String> = (0 until (array?.length() ?: 0)).map { array!!.getString(it) }.toSet()
         val categories = CategoryStore(activity.filesDir, library).all()
-        val checks = categories.map { category -> category.name to CheckBox(activity).apply {
-            text = category.name; setTextColor(Color.DKGRAY)
-            isChecked = category.name in values(old.optJSONArray("categories"))
-        } }
-        label("Uma palavra ou expressão por linha: palavra = pronúncia")
+        val assignedCategories = values(old.optJSONArray("categories"))
+        val checks = categories.map { category -> category.name to ui.check(category.name, category.name in assignedCategories) }
         val entries = old.optJSONArray("rules") ?: JSONArray()
-        val rules = field((0 until entries.length()).joinToString("\n") {
-            val rule = entries.getJSONObject(it); rule.getString("word") + " = " + rule.getString("say")
-        }, "hardware = rád uér").apply { minLines = 5; inputType = 131073 }
-        label("Aplicar esta mesma lista também às categorias (opcional):")
-        checks.forEach { form.addView(it.second) }
-        label("Ao compartilhar, futuras edições afetam todos os PDFs dessas categorias.")
-        val dialog = AlertDialog.Builder(activity).setTitle("Pronúncia")
-            .setView(ScrollView(activity).apply { addView(form) })
-            .setPositiveButton("Salvar", null).setNegativeButton("Cancelar", null)
-            .setNeutralButton("Excluir lista", null).create()
-        fun save(deleted: Boolean) {
+        val rules = ui.field(hint = "hardware = rád uér", value = (0 until entries.length()).joinToString("\n") {
+            val rule = entries.getJSONObject(it)
+            rule.getString("word") + " = " + rule.getString("say")
+        }, multiline = true)
+        ui.append(form, ui.labeledField("Regras de pronúncia", rules))
+        ui.append(form, ui.label("Uma regra por linha no formato palavra = pronúncia.", 13f, ui.muted), gap = 5)
+        if (checks.isNotEmpty()) {
+            ui.append(form, ui.heading("Aplicar também às categorias"))
+            checks.forEach { ui.append(form, it.second, gap = 4) }
+            ui.append(form, ui.label("Futuras edições afetam todos os PDFs das categorias selecionadas.", 13f, ui.muted))
+        }
+        fun save(dialog: android.app.Dialog, deleted: Boolean) {
             if (name.text.toString().trim().isEmpty()) { name.error = "Informe um nome"; return }
             val parsed = JSONArray()
             for (line in rules.text.toString().lines().filter { it.isNotBlank() }) {
@@ -84,12 +90,12 @@ object PronunciationDialog {
             store.merge(JSONObject().put("lists", JSONObject().put(id ?: UUID.randomUUID().toString(), record)))
             changed(); dialog.dismiss()
         }
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { save(false) }
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).apply {
-                isEnabled = id != null; setOnClickListener { save(true) }
-            }
+        val actions = buildList {
+            if (id != null) add(AppUi.Action("Excluir lista", danger = true) { save(it, true) })
+            add(AppUi.Action("Cancelar"))
+            add(AppUi.Action("Salvar", primary = true) { save(it, false) })
         }
-        dialog.show()
+        ui.prompt(if (id == null) "Nova lista de pronúncia" else "Editar pronúncia", title,
+            content = form, actions = actions)
     }
 }
