@@ -13,7 +13,7 @@ android {
         applicationId = "com.rever.reader"
         minSdk = 34
         targetSdk = 34
-        versionCode = 10200
+        versionCode = 10201
         versionName = "1.2.0"
         ndk {
             abiFilters += listOf("arm64-v8a")

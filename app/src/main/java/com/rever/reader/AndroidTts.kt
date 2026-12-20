@@ -45,12 +45,13 @@ object AndroidTts {
         .map { InstalledVoice(it.name, "${it.name} (${it.locale.toLanguageTag()})", it.locale.toLanguageTag()) }
 
     @Synchronized
-    fun preview(context: Context, voiceId: String) {
+    fun preview(context: Context, voiceId: String, speed: Float, pitch: Float) {
         val tts = getEngine(context)
-        val voice = tts.voices.orEmpty().firstOrNull { it.name == voiceId && offline(it) }
-            ?: throw IllegalStateException("Esta voz offline não está mais disponível no Android.")
+        val voice = resolveVoice(tts, voiceId)
         tts.stop()
         check(tts.setVoice(voice) == TextToSpeech.SUCCESS) { "Não foi possível selecionar a voz ${voice.name}." }
+        tts.setSpeechRate(speed)
+        tts.setPitch(pitch)
         check(tts.speak("Olá! Esta é uma amostra da voz para a leitura dos seus PDFs.",
             TextToSpeech.QUEUE_FLUSH, Bundle(), UUID.randomUUID().toString()) == TextToSpeech.SUCCESS) {
             "Não foi possível reproduzir a amostra da voz."
@@ -60,15 +61,13 @@ object AndroidTts {
     @Synchronized
     fun generate(context: Context, paragraph: Paragraph, output: File, voiceId: String) {
         val tts = getEngine(context)
-        val available = tts.voices.orEmpty().filter(::offline)
-        val selected = available.firstOrNull { it.name == voiceId }
-            ?: available.firstOrNull { it.locale.toLanguageTag().equals(voiceId, true) }
-            ?: available.firstOrNull { it.locale.language == "pt" && it.locale.country == "BR" }
-            ?: throw IllegalStateException("Nenhuma voz offline em português brasileiro está instalada. Instale uma voz nas configurações de síntese de voz do Android.")
+        val selected = resolveVoice(tts, voiceId)
         check(tts.setVoice(selected) == TextToSpeech.SUCCESS) {
             "Não foi possível selecionar a voz ${selected.name}."
         }
         tts.stop()
+        tts.setSpeechRate(1f)
+        tts.setPitch(1f)
         require(paragraph.text.length <= TextToSpeech.getMaxSpeechInputLength()) {
             "O parágrafo excede o limite de texto aceito pela voz do Android."
         }
@@ -107,5 +106,14 @@ object AndroidTts {
         } finally {
             partial.delete()
         }
+    }
+
+    private fun resolveVoice(tts: TextToSpeech, voiceId: String): Voice {
+        val available = tts.voices.orEmpty().filter(::offline)
+        return available.firstOrNull { it.name == voiceId }
+            ?: tts.defaultVoice?.takeIf { offline(it) && it.locale.toLanguageTag().equals(voiceId, true) }
+            ?: available.firstOrNull { it.locale.toLanguageTag().equals(voiceId, true) }
+            ?: available.firstOrNull { it.locale.language == "pt" && it.locale.country == "BR" }
+            ?: throw IllegalStateException("Nenhuma voz offline correspondente está instalada. Instale uma voz nas configurações do Android.")
     }
 }

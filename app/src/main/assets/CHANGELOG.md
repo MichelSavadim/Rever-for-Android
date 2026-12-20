@@ -1,5 +1,9 @@
 Rever para Android 1.2.0
 
+• Biblioteca com capas, progresso de leitura, busca no cabeçalho e criação de categorias.
+• Configurações agrupadas por assunto e seletores de motor, idioma e voz na tela de Narração.
+• Ajustes de velocidade e tom na reprodução e amostras de voz antes da seleção.
+
 • Leitor com página em tom de papel, cabeçalho azul-marinho e player redesenhado com barra de progresso da narração.
 • Painel esquerdo com busca de PDFs, capas e progresso de leitura.
 • Painel direito com as abas Capítulos e Ferramentas de áudio.

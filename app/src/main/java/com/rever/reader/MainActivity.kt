@@ -44,6 +44,7 @@ import android.view.View
 import android.widget.BaseAdapter
 import android.widget.ImageButton
 import android.widget.SeekBar
+import android.widget.Switch
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -77,6 +78,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
     private data class Book(
@@ -202,6 +204,8 @@ class MainActivity : Activity() {
     private lateinit var readerHeader: LinearLayout
     private var screenMode = "reader"
     private var settingsReturn = "library"
+    private var librarySearchOpen = false
+    private var libraryQuery = ""
     private var librarySelection: Book? = null
     private val librarySelections = linkedSetOf<String>()
     private val categoryStore: CategoryStore by lazy { CategoryStore(filesDir, library) }
@@ -223,6 +227,7 @@ class MainActivity : Activity() {
     private var mediaController: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var playbackSpeed = 1f
+    private var playbackPitch = 1f
     private var audioParagraphIndex = -1
     private var activeBook: Book? = null
     private var activeStateTimestamp = 0L
@@ -248,6 +253,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applySystemBarTheme()
         backup.recoverIfNeeded()
         root = FrameLayout(this)
         root.setBackgroundColor(ReaderStyle.chrome)
@@ -632,9 +638,11 @@ class MainActivity : Activity() {
             try {
                 val controller = future.get()
                 mediaController = controller
-                playbackSpeed = controller.playbackParameters.speed
-                speedButton.text = speedLabel()
-                speedButton.contentDescription = "Velocidade de reprodução: ${speedLabel()}"
+                val prefs = getPreferences(MODE_PRIVATE)
+                playbackSpeed = prefs.getFloat("playback_speed", controller.playbackParameters.speed)
+                playbackPitch = prefs.getFloat("playback_pitch", controller.playbackParameters.pitch)
+                controller.setPlaybackParameters(PlaybackParameters(playbackSpeed, playbackPitch))
+                updateSpeedButton()
                 controller.addListener(object : Player.Listener {
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         setPlayIcon(playing = isPlaying)
@@ -770,7 +778,7 @@ class MainActivity : Activity() {
                             playWhenReady = autoplay
                             setMediaItem(item, offsetMs)
                             prepare()
-                            setPlaybackParameters(PlaybackParameters(playbackSpeed))
+                            setPlaybackParameters(PlaybackParameters(playbackSpeed, playbackPitch))
                         }
                         selectedParagraph = paragraph
                         audioParagraphIndex = index
@@ -822,15 +830,25 @@ class MainActivity : Activity() {
 
     private fun cycleSpeed() {
         val speeds = floatArrayOf(0.75f, 1f, 1.25f, 1.5f, 2f)
-        val index = speeds.indexOfFirst { it == playbackSpeed }
-        playbackSpeed = speeds[(index + 1) % speeds.size]
-        mediaController?.setPlaybackParameters(PlaybackParameters(playbackSpeed))
-        speedButton.text = speedLabel()
-        speedButton.contentDescription = "Velocidade de reprodução: ${speedLabel()}"
+        setPlaybackTuning(speed = speeds.firstOrNull { it > playbackSpeed + .001f } ?: speeds.first())
+    }
+
+    private fun setPlaybackTuning(speed: Float = playbackSpeed, pitch: Float = playbackPitch) {
+        playbackSpeed = speed
+        playbackPitch = pitch
+        getPreferences(MODE_PRIVATE).edit().putFloat("playback_speed", speed).putFloat("playback_pitch", pitch).apply()
+        mediaController?.setPlaybackParameters(PlaybackParameters(speed, pitch))
+        updateSpeedButton()
         renderAudioTime()
     }
 
-    private fun speedLabel(): String = "${playbackSpeed.toString().removeSuffix(".0")}×"
+    private fun updateSpeedButton() {
+        speedButton.text = speedLabel()
+        speedButton.contentDescription = "Velocidade de reprodução: ${speedLabel()}"
+    }
+
+    private fun speedLabel(): String =
+        String.format(Locale.ROOT, "%.2f", playbackSpeed).trimEnd('0').trimEnd('.') + "×"
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
@@ -988,11 +1006,7 @@ class MainActivity : Activity() {
         }
 
         fun bind(book: Book, reading: ReadingStats.BookProgress?, selected: Boolean) {
-            val percent = when {
-                reading?.completed == true -> 100
-                book.pageCount > 0 -> ((reading?.pagesRead ?: 0) * 100L / book.pageCount).toInt().coerceIn(0, 100)
-                else -> 0
-            }
+            val percent = readPercent(book, reading)
             val file = File(book.folder, "thumbnail.png")
             cover.setImageBitmap(if (file.isFile) BitmapFactory.decodeFile(file.absolutePath) else null)
             name.text = book.title
@@ -1155,7 +1169,7 @@ class MainActivity : Activity() {
         .getString(if (edgeVoiceSelected()) "tts_edge_language" else "tts_language",
             AndroidTts.DEFAULT_LANGUAGE) ?: AndroidTts.DEFAULT_LANGUAGE
 
-    private fun darkMode() = getPreferences(MODE_PRIVATE).getBoolean("dark_mode", false)
+    private fun darkMode() = getPreferences(MODE_PRIVATE).getBoolean("dark_mode", true)
     private fun surfaceColor() = if (darkMode()) 0xFF202833.toInt() else Color.WHITE
     private fun backgroundColor() = if (darkMode()) 0xFF121922.toInt() else 0xFFE7EAEF.toInt()
     private fun textColor() = if (darkMode()) Color.WHITE else 0xFF192026.toInt()
@@ -1196,6 +1210,8 @@ class MainActivity : Activity() {
         restoringReaderPage = false
         closePanel()
         if (screenMode == "reader") {
+            librarySearchOpen = false
+            libraryQuery = ""
             librarySelection = null
             librarySelections.clear()
         }
@@ -1224,77 +1240,108 @@ class MainActivity : Activity() {
         screenMode = "library"
         CrashReporter.markScreen(this, "library")
         queueStorageSync()
-        val screen = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(8))
-            setBackgroundColor(backgroundColor())
+        val ui = AppUi(this, darkMode())
+        val screen = ui.column().apply {
+            setPadding(dp(15), dp(8), dp(15), 0)
+            setBackgroundColor(ui.background)
+            isFocusableInTouchMode = true
         }
-        val heading = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        heading.addView(TextView(this).apply {
-            text = "Biblioteca"
-            textSize = 24f
-            setTextColor(textColor())
-        }, LinearLayout.LayoutParams(0, dp(56), 1f))
-        val searchField = EditText(this).apply {
-            hint = "Buscar PDF"
-            isSingleLine = true
-            visibility = View.GONE
-            setTextColor(textColor())
-            setHintTextColor(if (darkMode()) 0xFFB0BEC5.toInt() else Color.GRAY)
+        val heading = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val label = ui.label("Biblioteca", 25f, bold = true).apply { gravity = Gravity.CENTER_VERTICAL }
+        heading.addView(label, LinearLayout.LayoutParams(0, dp(56), 1f))
+        val searchField = ui.search()
+        val resultsLabel = ui.label("", 13f, ui.muted).apply { setPadding(0, 0, 0, dp(10)) }
+        val searchButton = ui.icon(R.drawable.ic_reader_search, "Pesquisar livros") {}
+        val searchBox = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = ui.shape(ui.surface, line = true)
+            addView(searchField, LinearLayout.LayoutParams(0, -1, 1f))
         }
-        heading.addView(iconButton("⌕", "Buscar PDF") {
-            searchField.visibility = if (searchField.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-        })
-        heading.addView(iconButton("⋮", "Configurações") { showSettings() })
-        screen.addView(heading)
-        screen.addView(searchField)
+        heading.addView(searchBox, LinearLayout.LayoutParams(0, dp(45), 1f))
+        heading.addView(searchButton, LinearLayout.LayoutParams(dp(44), dp(48)))
+        heading.addView(ui.icon(R.drawable.ic_reader_settings, "Configurações") {
+            hideReaderKeyboard(searchField)
+            showSettings()
+        }, LinearLayout.LayoutParams(dp(44), dp(48)))
+        screen.addView(heading, LinearLayout.LayoutParams(-1, dp(61)))
+        screen.addView(resultsLabel)
+        fun updateSearchHeader() {
+            label.visibility = if (librarySearchOpen) View.GONE else View.VISIBLE
+            searchButton.visibility = label.visibility
+            searchBox.visibility = if (librarySearchOpen) View.VISIBLE else View.GONE
+            resultsLabel.visibility = searchBox.visibility
+        }
+        searchField.setText(libraryQuery)
+        searchField.setOnEditorActionListener { _, action, _ ->
+            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) false else {
+                hideReaderKeyboard(searchField)
+                true
+            }
+        }
+        updateSearchHeader()
+        searchButton.setOnClickListener {
+            librarySearchOpen = true
+            updateSearchHeader()
+            searchField.requestFocus()
+            getSystemService(InputMethodManager::class.java).showSoftInput(searchField, InputMethodManager.SHOW_IMPLICIT)
+        }
+        searchBox.addView(ui.icon(R.drawable.ic_reader_close, "Fechar pesquisa") {
+            librarySearchOpen = false
+            searchField.text.clear()
+            updateSearchHeader()
+            hideReaderKeyboard(searchField)
+            screen.requestFocus()
+        }, LinearLayout.LayoutParams(dp(44), -1))
         val preferences = getPreferences(MODE_PRIVATE)
         val categories = categoryStore.all()
         val savedCategory = preferences.getString("library_category", "default") ?: "default"
         val activeCategory = savedCategory.takeIf { value ->
             value == "default" || categories.any { it.id == value }
         } ?: "default"
-        if (categories.isNotEmpty()) {
-            val categoryRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            fun addTab(id: String, label: String) {
-                categoryRow.addView(button(label) {
-                    preferences.edit().putString("library_category", id).apply()
-                    librarySelections.clear()
-                    librarySelection = null
-                    showLibrary()
-                }.apply {
-                    textSize = 13f
-                    alpha = if (id == activeCategory) 1f else .65f
-                }, LinearLayout.LayoutParams(-2, dp(44)))
-            }
-            addTab("default", "Padrão")
-            categories.forEach { addTab(it.id, it.name) }
-            screen.addView(HorizontalScrollView(this).apply {
-                isHorizontalScrollBarEnabled = false
-                addView(categoryRow)
-            })
+        val categoryRow = LinearLayout(this)
+        fun addTab(id: String, name: String) {
+            val selected = id == activeCategory
+            categoryRow.addView(ui.button(name, primary = selected, radius = 22) {
+                preferences.edit().putString("library_category", id).apply()
+                librarySelections.clear()
+                librarySelection = null
+                hideReaderKeyboard(searchField)
+                showLibrary()
+            }.apply { isSelected = selected },
+                LinearLayout.LayoutParams(-2, dp(34)).apply { marginEnd = dp(7) })
         }
+        addTab("default", "Padrão")
+        categories.forEach { addTab(it.id, it.name) }
+        categoryRow.addView(ui.button("Nova categoria", R.drawable.ic_reader_add, radius = 22, dashed = true) {
+            hideReaderKeyboard(searchField)
+            createLibraryCategory()
+        }, LinearLayout.LayoutParams(-2, dp(34)))
+        screen.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(categoryRow)
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6); bottomMargin = dp(10) })
         var gridView = preferences.getBoolean("library_grid", true)
         var sortKey = preferences.getString("library_sort", "name_asc") ?: "name_asc"
         if (sortKey !in librarySortKeys) sortKey = "name_asc"
         lateinit var refreshLibrary: (String) -> Unit
         lateinit var viewButton: Button
-        viewButton = button(if (gridView) "▦ Grade" else "☷ Lista") {
+        viewButton = ui.button(if (gridView) "Grade" else "Lista", if (gridView) R.drawable.ic_app_grid else R.drawable.ic_app_list) {
             gridView = !gridView
             preferences.edit().putBoolean("library_grid", gridView).apply()
-            viewButton.text = if (gridView) "▦ Grade" else "☷ Lista"
-            viewButton.contentDescription = if (gridView) "Alternar para lista" else "Alternar para grade"
-            refreshLibrary(searchField.text.toString())
+            hideReaderKeyboard(searchField)
+            showLibrary()
         }.apply {
             contentDescription = if (gridView) "Alternar para lista" else "Alternar para grade"
         }
         lateinit var sortButton: Button
-        sortButton = button("Ordenar: ${librarySortLabels[librarySortKeys.indexOf(sortKey)]}") {
+        fun sortLabel() = "Ordenar: " + if (sortKey == "name_asc") "Nome (A–Z)"
+            else if (sortKey == "name_desc") "Nome (Z–A)" else librarySortLabels[librarySortKeys.indexOf(sortKey)]
+        sortButton = ui.button(sortLabel()) {
             AlertDialog.Builder(this).setTitle("Ordenar biblioteca")
                 .setSingleChoiceItems(librarySortLabels, librarySortKeys.indexOf(sortKey)) { dialog, position ->
                     sortKey = librarySortKeys[position]
                     preferences.edit().putString("library_sort", sortKey).apply()
-                    sortButton.text = "Ordenar: ${librarySortLabels[position]}"
+                    sortButton.text = sortLabel()
                     refreshLibrary(searchField.text.toString())
                     dialog.dismiss()
                 }.setNegativeButton("Cancelar", null).show()
@@ -1303,11 +1350,18 @@ class MainActivity : Activity() {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
+        val count = ui.label("", 12f, ui.muted).apply {
+            setPadding(dp(7), dp(4), dp(7), dp(4))
+            background = ui.shape(ui.raised, 16)
+            maxLines = 1
+        }
         screen.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(viewButton, LinearLayout.LayoutParams(0, dp(48), 0.37f))
-            addView(sortButton, LinearLayout.LayoutParams(0, dp(48), 0.63f))
-        })
+            gravity = Gravity.CENTER_VERTICAL
+            addView(viewButton, LinearLayout.LayoutParams(-2, dp(36)))
+            addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, .16f))
+            addView(sortButton, LinearLayout.LayoutParams(0, dp(36), 1f))
+            addView(count, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; visibility = View.GONE }
         screen.addView(HorizontalScrollView(this).apply { addView(actions) })
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -1315,20 +1369,36 @@ class MainActivity : Activity() {
             isFillViewport = true
             addView(list)
         }, LinearLayout.LayoutParams(-1, 0, 1f))
-        screen.addView(button("+ Adicionar PDF") {
+        screen.addView(ui.line())
+        screen.addView(ui.button("Adicionar PDF", R.drawable.ic_reader_add) {
+            hideReaderKeyboard(searchField)
             pendingImportCategory = activeCategory.takeIf { categories.any { category -> category.id == it } }
             choosePdf()
-        })
+        }, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(10); bottomMargin = dp(10) })
+        val books = loadBooks()
+        val reading = readingStats.libraryProgress()
+        val memberships = if (categories.isEmpty()) emptyMap() else
+            books.associate { it.id to categoryStore.membership(it.folder) }
         fun refresh(query: String) {
             list.removeAllViews()
-            val visibleBooks = sortBooks(loadBooks().filter { book ->
+            val visibleBooks = sortBooks(books.filter { book ->
                 if (!book.title.contains(query, ignoreCase = true)) return@filter false
                 if (categories.isEmpty()) return@filter true
-                val memberships = categoryStore.membership(book.folder)
+                val membership = memberships[book.id].orEmpty()
                 if (activeCategory == "default" || categories.none { it.id == activeCategory }) {
-                    memberships.isEmpty()
-                } else activeCategory in memberships
+                    membership.isEmpty()
+                } else activeCategory in membership
             }, sortKey)
+            val total = visibleBooks.size
+            count.text = if (total == 1) "1 livro" else "$total livros"
+            resultsLabel.text = if (query.isBlank()) "Digite o nome de um livro"
+                else "Resultados para ‘$query’ · ${count.text}"
+            if (visibleBooks.isEmpty()) {
+                list.addView(ui.label("Nenhum PDF encontrado", 14f, ui.muted).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(32), 0, dp(24))
+                })
+            }
             librarySelections.retainAll(visibleBooks.map { it.id }.toSet())
             val selectedBooks = visibleBooks.filter { it.id in librarySelections }
             val selected = selectedBooks.singleOrNull()
@@ -1347,7 +1417,10 @@ class MainActivity : Activity() {
             }
             fun bindBook(view: View, book: Book) {
                 view.setOnClickListener {
-                    if (librarySelections.isEmpty()) showBook(book)
+                    if (librarySelections.isEmpty()) {
+                        hideReaderKeyboard(searchField)
+                        showBook(book)
+                    }
                     else {
                         if (!librarySelections.add(book.id)) librarySelections.remove(book.id)
                         refresh(searchField.text.toString())
@@ -1363,9 +1436,9 @@ class MainActivity : Activity() {
                 for (pair in visibleBooks.chunked(2)) {
                     val gridRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                     for (book in pair) {
-                        val card = bookCard(book, book.id in librarySelections)
+                        val card = libraryBookCard(ui, book, reading[book.id], book.id in librarySelections, true)
                         bindBook(card, book)
-                        gridRow.addView(card, LinearLayout.LayoutParams(0, dp(222), 1f).apply {
+                        gridRow.addView(card, LinearLayout.LayoutParams(0, -1, 1f).apply {
                             setMargins(dp(4), dp(4), dp(4), dp(4))
                         })
                     }
@@ -1374,19 +1447,17 @@ class MainActivity : Activity() {
                 }
             } else {
                 for (book in visibleBooks) {
-                    val row = bookRow(book)
-                    row.setBackgroundColor(if (book.id in librarySelections) 0x6677AADD else Color.TRANSPARENT)
+                    val row = libraryBookCard(ui, book, reading[book.id], book.id in librarySelections, false)
                     bindBook(row, book)
-                    list.addView(row)
+                    list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
                 }
             }
         }
         refreshLibrary = ::refresh
-        searchField.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { refresh(s?.toString().orEmpty()) }
-            override fun afterTextChanged(s: Editable?) {}
-        })
+        searchField.watchText {
+            libraryQuery = it
+            refresh(it.trim())
+        }
         list.setOnClickListener {
             if (librarySelections.isNotEmpty()) {
                 librarySelection = null
@@ -1394,8 +1465,9 @@ class MainActivity : Activity() {
                 refresh(searchField.text.toString())
             }
         }
-        refresh("")
+        refresh(libraryQuery.trim())
         setContentView(screen)
+        screen.requestFocus()
     }
 
     private fun showSettings() {
@@ -1403,57 +1475,84 @@ class MainActivity : Activity() {
         if (screenMode == "reader" || screenMode == "library") settingsReturn = screenMode
         screenMode = "settings"
         CrashReporter.markScreen(this, "settings")
-        val screen = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(14), dp(18), dp(12))
-            setBackgroundColor(backgroundColor())
+        val ui = AppUi(this, darkMode())
+        val (screen, content) = preferencesScreen(ui, "Configurações", ::leaveSettings)
+        fun section(title: String): LinearLayout {
+            content.addView(ui.label(title, 14f, ui.muted, bold = true).apply {
+                setPadding(0, dp(8), 0, dp(7))
+            })
+            val card = ui.column().apply { background = ui.shape(ui.surface, 13) }
+            content.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+            return card
         }
-        val settingsHeader = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        fun row(group: LinearLayout, title: String, description: String, icon: Int,
+                trailing: View? = null, action: () -> Unit) {
+            if (group.childCount > 0) group.addView(ui.line(), LinearLayout.LayoutParams(-1, dp(1))
+                .apply { marginStart = dp(47) })
+            group.addView(ui.settingsRow(title, description, icon, trailing, action))
         }
-        settingsHeader.addView(button("←") { leaveSettings() }.apply {
-            contentDescription = "Voltar"
-            textSize = 23f
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = 0
-            minimumHeight = 0
-            setPadding(0, 0, 0, 0)
-        }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(10) })
-        settingsHeader.addView(TextView(this).apply {
-            text = "Configurações"
-            textSize = 26f
-            setTextColor(textColor())
-        })
-        screen.addView(settingsHeader, LinearLayout.LayoutParams(-1, dp(56)))
-        screen.addView(button("Narração") { showNarrationSettings() })
-        screen.addView(button("Dados e Armazenamento") { showDataSettings() })
-        screen.addView(button("Estatísticas") { showStatistics() })
-        screen.addView(button("Pronúncia") {
+        val audio = section("Áudio e Narração")
+        row(audio, "Narração", "Motor, idioma e voz selecionada", R.drawable.ic_reader_voice) { showNarrationSettings() }
+        row(audio, "Pronúncia", "Regras de pronúncia na leitura", R.drawable.ic_app_pronunciation) {
             PronunciationDialog.show(this, library, activeBook?.folder) {
                 queueStorageSync()
                 queueReverSync(immediate = true)
             }
-        })
-        screen.addView(button("Modo escuro: ${if (darkMode()) "ligado" else "desligado"}") {
-            getPreferences(MODE_PRIVATE).edit()
-                .putBoolean("dark_mode", !darkMode()).apply()
-            applyReaderTheme()
-            showSettings()
-        })
-        screen.addView(button("Categorias") {
+        }
+
+        val data = section("Aplicativo e Dados")
+        row(data, "Dados e Armazenamento", "Cache, PDFs e arquivos de áudio", R.drawable.ic_app_storage) { showDataSettings() }
+        row(data, "Estatísticas", "Tempo de leitura e áudio ouvido", R.drawable.ic_app_stats) { showStatistics() }
+        val themeSwitch = Switch(this).apply {
+            contentDescription = "Modo escuro"
+            isChecked = darkMode()
+            thumbTintList = ColorStateList.valueOf(ui.ink)
+            trackTintList = ColorStateList.valueOf(if (isChecked) ui.accent else ui.outline)
+            setOnCheckedChangeListener { _, checked ->
+                getPreferences(MODE_PRIVATE).edit().putBoolean("dark_mode", checked).apply()
+                applySystemBarTheme()
+                applyReaderTheme()
+                showSettings()
+            }
+        }
+        row(data, "Modo escuro", if (darkMode()) "Ativado" else "Desativado", R.drawable.ic_app_moon, themeSwitch) {
+            themeSwitch.isChecked = !themeSwitch.isChecked
+        }
+        row(data, "Categorias", "Gerenciar coleções", R.drawable.ic_reader_folder) {
             categoriesReturn = "settings"
             categoryAutoAssignIds.clear()
             showCategories()
-        })
-        screen.addView(button("Mensagens") { showMessages() })
-        screen.addView(button("Relatórios de falha") { showCrashReports() })
-        if (getPreferences(MODE_PRIVATE).getBoolean("developer_options", false)) {
-            screen.addView(button("Opções de desenvolvedor") { showDeveloperOptions() })
         }
-        screen.addView(button("Sobre") { showAbout() })
+
+        val system = section("Comunicação e Sistema")
+        row(system, "Mensagens", "Notificações e avisos", R.drawable.ic_app_messages) { showMessages() }
+        row(system, "Relatórios de falha", "Consultar e compartilhar relatórios", R.drawable.ic_app_report) { showCrashReports() }
+        if (getPreferences(MODE_PRIVATE).getBoolean("developer_options", false)) {
+            row(system, "Opções de desenvolvedor", "Configurações avançadas", R.drawable.ic_app_code) { showDeveloperOptions() }
+        }
+        row(system, "Sobre", "Versão ${installedVersion()} · Licenças", R.drawable.ic_app_info) { showAbout() }
         setContentView(screen)
+    }
+
+    private fun preferencesScreen(ui: AppUi, title: String, back: () -> Unit): Pair<LinearLayout, LinearLayout> {
+        val screen = ui.column().apply { setBackgroundColor(ui.background) }
+        screen.addView(ui.header(title, back), LinearLayout.LayoutParams(-1, dp(63)))
+        screen.addView(ui.line())
+        val content = ui.column().apply { setPadding(dp(15), dp(8), dp(15), dp(14)) }
+        screen.addView(ScrollView(this).apply {
+            isFillViewport = true
+            addView(content)
+        }, LinearLayout.LayoutParams(-1, 0, 1f))
+        return screen to content
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applySystemBarTheme() {
+        val dark = darkMode()
+        val ui = AppUi(this, dark)
+        window.statusBarColor = ui.background
+        val light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+        window.insetsController?.setSystemBarsAppearance(if (dark) 0 else light, light)
     }
 
     private fun subScreen(titleText: String, back: () -> Unit): LinearLayout {
@@ -1486,42 +1585,104 @@ class MainActivity : Activity() {
 
     private fun showNarrationSettings() {
         screenMode = "narration_settings"
-        val screen = subScreen("Narração") { showSettings() }
-        screen.addView(button("Motor: ${if (edgeVoiceSelected()) "Edge TTS (online)" else "Android (offline)"}") {
-            chooseNarrationEngine()
+        val ui = AppUi(this, darkMode())
+        val (screen, content) = preferencesScreen(ui, "Narração") { showSettings() }
+        content.addView(ui.label("Configurações de áudio e voz", 14f, ui.muted).apply {
+            setPadding(0, dp(10), 0, dp(5))
         })
-        if (edgeVoiceSelected()) screen.addView(TextView(this).apply {
-            text = "Edge TTS requer internet e envia o texto de cada trecho ao serviço de voz. A reprodução dos MP3s já gerados funciona offline."
-            setTextColor(textColor())
-            textSize = 13f
-            setPadding(dp(8), dp(8), dp(8), dp(12))
-        })
-        screen.addView(button("Idioma: ${currentLanguage()}") { chooseLanguage() })
-        screen.addView(button("Voz: ${currentVoice().removePrefix(EdgeTts.PREFIX)}") { chooseVoice() })
-        if (!edgeVoiceSelected()) screen.addView(button("Instalar mais vozes no Android") {
+        fun card(title: String, summary: String, icon: Int, trailing: View? = null, action: () -> Unit) {
+            content.addView(ui.settingsRow(title, summary, icon, trailing, action).apply {
+                background = ui.touch(ui.surface, radius = 13, line = true)
+                minimumHeight = dp(72)
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        }
+        val online = edgeVoiceSelected()
+        card("Motor de narração", if (online) "Edge TTS (online)" else "Android (offline)",
+            R.drawable.ic_app_engine) { chooseNarrationEngine() }
+        card("Idioma das vozes", languageLabel(currentLanguage()), R.drawable.ic_app_language) { chooseLanguage() }
+        val voiceId = currentVoice().removePrefix(EdgeTts.PREFIX)
+        val preview = ui.button("Ouvir", R.drawable.ic_reader_play, radius = 18) { previewVoice(online, voiceId) }.apply {
+            layoutParams = LinearLayout.LayoutParams(-2, dp(36))
+        }
+        card("Voz da narração", voiceId, R.drawable.ic_reader_voice, preview) { chooseVoice() }
+
+        val tuning = ui.column().apply {
+            background = ui.shape(ui.surface, radius = 13, line = true)
+            setPadding(dp(13), dp(10), dp(13), dp(10))
+        }
+        fun valueForSpeed(position: Int) = if (position <= 10) .5f + position * .05f
+            else 1f + (position - 10) * .1f
+        val speedPosition = if (playbackSpeed <= 1f) ((playbackSpeed - .5f) * 20).roundToInt()
+            else 10 + ((playbackSpeed - 1f) * 10).roundToInt()
+        narrationSlider(ui, tuning, "Velocidade da voz", speedPosition, "Desacelerar", "Acelerar",
+            ::valueForSpeed, { setPlaybackTuning(speed = it) })
+        narrationSlider(ui, tuning, "Tom da voz", ((playbackPitch - .5f) * 20).roundToInt(),
+            "Grave", "Agudo", { .5f + it * .05f }, { setPlaybackTuning(pitch = it) })
+        content.addView(tuning, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12); bottomMargin = dp(12) })
+        if (!online) content.addView(ui.button("Instalar mais vozes no Android", R.drawable.ic_app_download) {
             try {
                 startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))
             } catch (_: Exception) {
                 AlertDialog.Builder(this).setTitle("Instalar vozes")
-                    .setMessage("Abra as Configurações do celular, depois Acessibilidade → Conversão de texto em voz → Instalar dados de voz. Escolha português do Brasil e instale as vozes desejadas.")
+                    .setMessage("Abra as Configurações do celular, depois Acessibilidade → Conversão de texto em voz → Instalar dados de voz. Escolha o idioma e instale as vozes desejadas.")
                     .setPositiveButton("Entendi", null).show()
             }
-        })
+        }.apply { setTextColor(ui.accentInk) }, LinearLayout.LayoutParams(-1, dp(45)))
         setContentView(screen)
     }
 
+    private fun narrationSlider(ui: AppUi, parent: LinearLayout, name: String, initial: Int,
+                                low: String, high: String, toValue: (Int) -> Float, onChange: (Float) -> Unit) {
+        fun title(value: Float) = "$name (${String.format(Locale.forLanguageTag("pt-BR"), "%.2f", value)}×)"
+        val label = ui.label(title(toValue(initial.coerceIn(0, 20))), 16f).apply {
+            setPadding(0, dp(5), 0, 0)
+        }
+        parent.addView(label)
+        parent.addView(SeekBar(this).apply {
+            max = 20
+            progress = initial.coerceIn(0, max)
+            contentDescription = name
+            progressTintList = ColorStateList.valueOf(ui.accent)
+            progressBackgroundTintList = ColorStateList.valueOf(ui.outline)
+            thumbTintList = ColorStateList.valueOf(ui.accent)
+            setPadding(dp(6), 0, dp(6), 0)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onStartTrackingTouch(bar: SeekBar) {}
+                override fun onStopTrackingTouch(bar: SeekBar) {}
+                override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    val value = toValue(progress)
+                    label.text = title(value)
+                    onChange(value)
+                }
+            })
+        }, LinearLayout.LayoutParams(-1, dp(40)))
+        parent.addView(LinearLayout(this).apply {
+            addView(ui.label(low, 12f, ui.muted), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(ui.label(high, 12f, ui.muted))
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(5) })
+    }
+
     private fun chooseNarrationEngine() {
-        val choices = arrayOf("Android · offline", "Edge TTS · requer internet")
-        AlertDialog.Builder(this).setTitle("Motor de narração")
-            .setSingleChoiceItems(choices, if (edgeVoiceSelected()) 1 else 0) { dialog, index ->
-                getPreferences(MODE_PRIVATE).edit()
-                    .putString("tts_engine", if (index == 1) "edge" else "android").apply()
-                mediaController?.pause()
-                mediaController?.clearMediaItems()
-                reloadTimelineForVoice()
-                dialog.dismiss()
-                showNarrationSettings()
-            }.setNegativeButton("Cancelar", null).show()
+        val online = edgeVoiceSelected()
+        AppUi(this, darkMode()).showChoices("Motor de narração", "Selecione o sintetizador de voz para leitura",
+            listOf(AppUi.Choice("Android · offline", "Usa as vozes instaladas no dispositivo.", "Offline"),
+                AppUi.Choice("Edge TTS · requer internet", "Envia os trechos ao serviço de voz do Microsoft Edge.", "Online")),
+            if (online) 1 else 0) { index ->
+            val edge = index == 1
+            if (edge != online) {
+                getPreferences(MODE_PRIVATE).edit().putString("tts_engine", if (edge) "edge" else "android").apply()
+                applyVoiceSelection()
+            }
+        }
+    }
+
+    private fun applyVoiceSelection() {
+        clearVoicePreview()
+        mediaController?.pause()
+        mediaController?.clearMediaItems()
+        reloadTimelineForVoice()
+        showNarrationSettings()
     }
 
     private fun showStatistics() {
@@ -2456,83 +2617,88 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun chooseLanguage() {
+    private fun languageLabel(tag: String): String =
+        "${Locale.forLanguageTag(tag).getDisplayName(Locale.forLanguageTag("pt-BR"))
+            .replaceFirstChar { it.titlecase() }} · $tag"
+
+    private fun loadVoices(onLoaded: (Boolean, List<AndroidTts.InstalledVoice>) -> Unit) {
+        val online = edgeVoiceSelected()
         io.execute {
             try {
-                val online = edgeVoiceSelected()
                 val voices = if (online) EdgeTts.voices(this) else AndroidTts.voices(this)
-                val languages = voices.map { it.language }.distinct()
                 runOnUiThread {
-                    if (languages.isEmpty()) {
-                        reportNarrationError(IllegalStateException(if (online)
-                            "Não foi possível listar as vozes Edge TTS. Verifique a internet."
-                            else "Nenhuma voz offline instalada. Instale uma voz nas configurações de síntese de voz do Android."))
-                    } else AlertDialog.Builder(this).setTitle(if (online) "Idioma das vozes Edge TTS" else "Idioma das vozes offline")
-                        .setItems(languages.toTypedArray()) { _, choice ->
-                            val language = languages[choice]
-                            val voice = voices.first { it.language == language }
-                            getPreferences(MODE_PRIVATE).edit()
-                                .putString(if (online) "tts_edge_language" else "tts_language", language)
-                                .putString(if (online) "tts_edge_voice" else "tts_voice", voice.id).apply()
-                            mediaController?.pause()
-                            mediaController?.clearMediaItems()
-                            reloadTimelineForVoice()
-                            showNarrationSettings()
-                        }.show()
+                    if (screenMode == "narration_settings" && !isDestroyed && online == edgeVoiceSelected())
+                        onLoaded(online, voices)
                 }
-            } catch (error: Exception) { runOnUiThread { reportNarrationError(error) } }
+            } catch (error: Exception) {
+                runOnUiThread { if (screenMode == "narration_settings") reportNarrationError(error) }
+            }
         }
     }
 
-    private fun chooseVoice() {
+    private fun chooseLanguage() = loadVoices { online, voices ->
+        val byLanguage = voices.groupBy { it.language }
+        if (byLanguage.isEmpty()) {
+            reportNarrationError(IllegalStateException(if (online) "Não foi possível listar os idiomas do Edge TTS."
+                else "Instale uma voz offline nas configurações do Android."))
+        } else {
+            val languages = byLanguage.keys.toList()
+            AppUi(this, darkMode()).showChoices("Idioma das vozes",
+                if (online) "Idiomas disponíveis no Edge TTS" else "Idiomas das vozes instaladas no Android",
+                languages.map { language ->
+                    val count = byLanguage.getValue(language).size
+                    AppUi.Choice(languageLabel(language), if (count == 1) "1 voz disponível" else "$count vozes disponíveis")
+                }, languages.indexOf(currentLanguage())) { index ->
+                val language = languages[index]
+                if (language != currentLanguage()) {
+                    getPreferences(MODE_PRIVATE).edit()
+                        .putString(if (online) "tts_edge_language" else "tts_language", language)
+                        .putString(if (online) "tts_edge_voice" else "tts_voice", byLanguage.getValue(language).first().id)
+                        .apply()
+                    applyVoiceSelection()
+                }
+            }
+        }
+    }
+
+    private fun chooseVoice() = loadVoices { online, voices ->
+        val language = currentLanguage()
+        val list = voices.filter { it.language == language }
+        if (list.isEmpty()) {
+            reportNarrationError(IllegalStateException("Nenhuma voz disponível para ${languageLabel(language)}."))
+        } else {
+            val current = currentVoice().removePrefix(EdgeTts.PREFIX)
+            val choices = if (!online && list.none { it.id == language }) {
+                listOf(AndroidTts.InstalledVoice(language, "Voz padrão", language)) + list
+            } else list
+            AppUi(this, darkMode()).showChoices("Voz da narração", languageLabel(language),
+                choices.map { voice ->
+                    val title = if (online) voice.label else if (voice.id == language) "Voz padrão do sistema" else voice.id
+                    val info = if (online) "Motor Edge TTS" else if (voice.id == language) "Padrão do idioma"
+                        else "Voz offline · ${voice.language}"
+                    AppUi.Choice(title, info, if (voice.id == current) "Ativa" else null)
+                }, choices.indexOfFirst { it.id == current }, confirm = "Usar esta voz",
+                preview = { previewVoice(online, choices[it].id) }) { index ->
+                val voice = choices[index].id
+                if (voice != current) {
+                    getPreferences(MODE_PRIVATE).edit()
+                        .putString(if (online) "tts_edge_voice" else "tts_voice", voice).apply()
+                    applyVoiceSelection()
+                }
+            }
+        }
+    }
+
+    private fun previewVoice(online: Boolean, voice: String) {
+        val speed = playbackSpeed
+        val pitch = playbackPitch
         io.execute {
             try {
-                val online = edgeVoiceSelected()
-                val choices = (if (online) EdgeTts.voices(this) else AndroidTts.voices(this))
-                    .filter { it.language == currentLanguage() }
-                runOnUiThread {
-                    if (choices.isEmpty()) {
-                        reportNarrationError(IllegalStateException(if (online)
-                            "Não há vozes Edge TTS para ${currentLanguage()}. Verifique a internet."
-                            else "Não há vozes offline para ${currentLanguage()} instaladas no Android."))
-                    } else {
-                        var selected = choices.indexOfFirst {
-                            it.id == currentVoice().removePrefix(EdgeTts.PREFIX)
-                        }.coerceAtLeast(0)
-                        val dialog = AlertDialog.Builder(this).setTitle("Voz da narração")
-                            .setSingleChoiceItems(choices.map { it.label }.toTypedArray(), selected) { _, which ->
-                                selected = which
-                            }
-                            .setNeutralButton("Ouvir amostra", null)
-                            .setPositiveButton("Usar esta voz", null)
-                            .setNegativeButton("Cancelar", null)
-                            .create()
-                        dialog.setOnShowListener {
-                            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                                val voiceId = choices[selected].id
-                                io.execute {
-                                    try {
-                                        if (online) previewEdgeVoice(voiceId)
-                                        else AndroidTts.preview(this, voiceId)
-                                    }
-                                    catch (error: Exception) { runOnUiThread { reportNarrationError(error) } }
-                                }
-                            }
-                            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                                getPreferences(MODE_PRIVATE).edit()
-                                    .putString(if (online) "tts_edge_voice" else "tts_voice",
-                                        choices[selected].id).apply()
-                                mediaController?.pause()
-                                mediaController?.clearMediaItems()
-                                reloadTimelineForVoice()
-                                dialog.dismiss()
-                                if (screenMode == "narration_settings") showNarrationSettings()
-                            }
-                        }
-                        dialog.show()
-                    }
-                }
-            } catch (error: Exception) { runOnUiThread { reportNarrationError(error) } }
+                if (online) previewEdgeVoice(voice, speed, pitch)
+                else AndroidTts.preview(this, voice, speed, pitch)
+            } catch (error: Exception) {
+                runOnUiThread { if (screenMode == "narration_settings") reportNarrationError(error) }
+            }
         }
     }
 
@@ -2543,12 +2709,16 @@ class MainActivity : Activity() {
         voicePreviewFile = null
     }
 
-    private fun previewEdgeVoice(voiceId: String) {
+    private fun previewEdgeVoice(voiceId: String, speed: Float, pitch: Float) {
         val file = File(cacheDir, "edge-voice-preview-${System.nanoTime()}.mp3")
         val sample = Paragraph(0, 0, "Olá! Esta é uma amostra da voz para a leitura dos seus PDFs.", RectF())
         try {
             EdgeTts.generate(this, sample, file, EdgeTts.PREFIX + voiceId)
             runOnUiThread {
+                if (screenMode != "narration_settings" || !edgeVoiceSelected() || isDestroyed) {
+                    file.delete()
+                    return@runOnUiThread
+                }
                 try {
                     clearVoicePreview()
                     val player = MediaPlayer().apply {
@@ -2560,6 +2730,7 @@ class MainActivity : Activity() {
                     voicePreview = player
                     voicePreviewFile = file
                     player.start()
+                    player.playbackParams = player.playbackParams.setSpeed(speed).setPitch(pitch)
                 } catch (error: Exception) {
                     file.delete()
                     reportNarrationError(error)
@@ -2571,63 +2742,70 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun bookRow(book: Book): View {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(6), 0, dp(6))
-            setOnClickListener { closePanel(); showBook(book) }
-        }
-        val cover = File(book.folder, "thumbnail.png")
-        row.addView(ImageView(this).apply {
-            if (cover.isFile) setImageBitmap(BitmapFactory.decodeFile(cover.absolutePath))
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = "Primeira página de ${book.title}"
-        }, LinearLayout.LayoutParams(dp(52), dp(72)))
-        row.addView(TextView(this).apply {
-            text = book.title
-            textSize = 16f
-            setTextColor(textColor())
-            setPadding(dp(12), 0, 0, 0)
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        return row
-    }
-
-    private fun bookCard(book: Book, selected: Boolean): View {
+    private fun libraryBookCard(ui: AppUi, book: Book, progress: ReadingStats.BookProgress?,
+                                selected: Boolean, grid: Boolean): View {
+        val percent = readPercent(book, progress)
         val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(8), dp(8), dp(8), dp(6))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat()
-                setColor(if (selected) {
-                    if (darkMode()) 0xFF35516E.toInt() else 0xFFD9E9FF.toInt()
-                } else surfaceColor())
-                setStroke(dp(1), if (selected) 0xFF5794D5.toInt()
-                    else if (darkMode()) 0xFF384757.toInt() else 0xFFD1D9E1.toInt())
-            }
+            orientation = if (grid) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            gravity = if (grid) Gravity.CENTER_HORIZONTAL else Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(10), dp(10), dp(8))
+            background = ui.touch(if (selected) ui.raised else ui.surface, radius = 12, line = true)
+            isSelected = selected
         }
-        val cover = File(book.folder, "thumbnail.png")
-        card.addView(ImageView(this).apply {
-            if (cover.isFile) setImageBitmap(BitmapFactory.decodeFile(cover.absolutePath))
+        val artwork = File(book.folder, "thumbnail.png")
+        val cover = ImageView(this).apply {
+            if (artwork.isFile) setImageBitmap(BitmapFactory.decodeFile(artwork.absolutePath))
             scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = "Primeira página de ${book.title}"
-        }, LinearLayout.LayoutParams(-1, dp(142)))
-        card.addView(TextView(this).apply {
-            text = book.title
-            textSize = 14f
-            setTextColor(textColor())
-            gravity = Gravity.CENTER
+            background = ui.shape(ui.raised, 5)
+            clipToOutline = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        card.addView(cover, LinearLayout.LayoutParams(dp(if (grid) 69 else 45), dp(if (grid) 96 else 62))
+            .apply { if (grid) bottomMargin = dp(8) else marginEnd = dp(10) })
+        val description = ui.column()
+        description.addView(ui.label(book.title, 14f).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
-        }, LinearLayout.LayoutParams(-1, dp(43)))
-        card.addView(TextView(this).apply {
-            text = "${book.pageCount} páginas"
-            textSize = 12f
-            setTextColor(if (darkMode()) 0xFFB8C6D4.toInt() else 0xFF536371.toInt())
-            gravity = Gravity.CENTER
-        }, LinearLayout.LayoutParams(-1, dp(20)))
+        })
+        description.addView(ui.label("${book.pageCount} páginas" +
+            if (percent > 0) " · $percent% lido" else "", 12f, ui.muted))
+        description.addView(android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            this.progress = percent
+            progressTintList = ColorStateList.valueOf(ui.accent)
+            progressBackgroundTintList = ColorStateList.valueOf(ui.outline)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(-1, dp(5)).apply { topMargin = dp(5) })
+        card.addView(description, if (grid) LinearLayout.LayoutParams(-1, -2)
+            else LinearLayout.LayoutParams(0, -2, 1f))
         return card
+    }
+
+    private fun createLibraryCategory() {
+        val input = AppUi(this, darkMode()).search().apply { hint = "Nome da categoria" }
+        val dialog = AlertDialog.Builder(this).setTitle("Nova categoria").setView(input)
+            .setNegativeButton("Cancelar", null).setPositiveButton("Criar", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                try {
+                    val category = categoryStore.add(input.text.toString())
+                    getPreferences(MODE_PRIVATE).edit().putString("library_category", category.id).apply()
+                    librarySelections.clear()
+                    librarySelection = null
+                    dialog.dismiss()
+                    showLibrary()
+                } catch (error: Exception) {
+                    input.error = error.message ?: "Nome inválido"
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun readPercent(book: Book, reading: ReadingStats.BookProgress?): Int = when {
+        reading?.completed == true -> 100
+        book.pageCount > 0 -> ((reading?.pagesRead ?: 0) * 100L / book.pageCount).toInt().coerceIn(0, 100)
+        else -> 0
     }
 
     private fun closePanel(immediate: Boolean = false) {
@@ -3636,6 +3814,11 @@ class MainActivity : Activity() {
             screenMode == "statistics" || screenMode == "developer_options" -> showSettings()
             screenMode == "settings" -> leaveSettings()
             screenMode == "reader" -> showLibrary()
+            screenMode == "library" && librarySearchOpen -> {
+                librarySearchOpen = false
+                libraryQuery = ""
+                showLibrary()
+            }
             screenMode == "library" && librarySelections.isNotEmpty() -> {
                 librarySelection = null
                 librarySelections.clear()
