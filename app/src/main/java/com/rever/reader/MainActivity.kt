@@ -7,7 +7,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
+import android.view.DragEvent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -1555,34 +1558,6 @@ class MainActivity : Activity() {
         window.decorView.windowInsetsController?.setSystemBarsAppearance(if (dark) 0 else light, light)
     }
 
-    private fun subScreen(titleText: String, back: () -> Unit): LinearLayout {
-        val screen = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(14), dp(18), dp(12))
-            setBackgroundColor(backgroundColor())
-        }
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        header.addView(button("←", back).apply {
-            contentDescription = "Voltar"
-            textSize = 23f
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = 0
-            minimumHeight = 0
-            setPadding(0, 0, 0, 0)
-        }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(10) })
-        header.addView(TextView(this).apply {
-            text = titleText
-            textSize = 25f
-            setTextColor(textColor())
-        })
-        screen.addView(header, LinearLayout.LayoutParams(-1, dp(56)))
-        return screen
-    }
-
     private fun showNarrationSettings() {
         screenMode = "narration_settings"
         val ui = AppUi(this, darkMode())
@@ -1685,73 +1660,85 @@ class MainActivity : Activity() {
         showNarrationSettings()
     }
 
+    private fun durationLabel(millis: Long): String {
+        val minutes = millis / 60_000
+        return when {
+            minutes >= 60 -> "${minutes / 60}h ${minutes % 60}min"
+            minutes > 0 -> "${minutes}min"
+            else -> "${millis / 1000}s"
+        }
+    }
+
     private fun showStatistics() {
         flushReadingTime()
         screenMode = "statistics"
         val books = loadBooks()
         val history = readingStats.snapshot(books.map { it.id }.toSet())
-        val screen = subScreen("Estatísticas") { showSettings() }
-        val scroll = ScrollView(this)
-        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        fun section(label: String) {
-            content.addView(TextView(this).apply {
-                text = label
-                textSize = 20f
-                setTextColor(textColor())
-                setPadding(0, dp(20), 0, dp(12))
+        val ui = AppUi(this, darkMode())
+        val (screen, content) = preferencesScreen(ui, "Estatísticas") { showSettings() }
+        val numbers = java.text.NumberFormat.getIntegerInstance(Locale.forLanguageTag("pt-BR"))
+        fun cell(value: String, caption: String, resource: Int, compact: Boolean): View = ui.card().apply {
+            val icon = ImageView(this@MainActivity).apply {
+                setImageResource(resource)
+                setColorFilter(ui.accentInk)
+            }
+            val valueLabel = ui.label(value, 23f, bold = true)
+            if (compact) {
+                addView(LinearLayout(this@MainActivity).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(icon, LinearLayout.LayoutParams(dp(21), dp(21)).apply { marginEnd = dp(8) })
+                    addView(valueLabel)
+                })
+            } else {
+                addView(icon, LinearLayout.LayoutParams(dp(24), dp(24)))
+                ui.append(this, valueLabel, gap = 6)
+            }
+            addView(ui.label(caption, 13f, ui.muted))
+        }
+        fun pair(left: View, right: View) {
+            ui.append(content, LinearLayout(this).apply {
+                addView(left, LinearLayout.LayoutParams(0, -1, 1f).apply { marginEnd = dp(10) })
+                addView(right, LinearLayout.LayoutParams(0, -1, 1f))
             })
         }
-        fun cells(vararg entries: Pair<String, String>) {
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            for ((value, caption) in entries) {
-                val cell = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    gravity = Gravity.CENTER
-                    setPadding(dp(3), dp(14), dp(3), dp(14))
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(10).toFloat()
-                        setColor(surfaceColor())
-                    }
+        ui.append(content, ui.heading("Visão geral"))
+        pair(cell(numbers.format(books.size), "Na biblioteca", R.drawable.ic_reader_library, false),
+            cell(durationLabel(history.readingMs), "Duração total de leitura", R.drawable.ic_app_clock, false))
+        pair(cell(durationLabel(history.narrationMs), "Duração de narração", R.drawable.ic_reader_voice, false),
+            cell(numbers.format(history.completed), "Itens completos", R.drawable.ic_app_trophy, false))
+        ui.append(content, ui.heading("Itens"), gap = 20)
+        val exports = books.count { book ->
+            File(book.folder, "exports").listFiles()?.any { it.extension.equals("mp3", true) } == true
+        }
+        pair(cell(numbers.format(history.started), "Iniciados", R.drawable.ic_reader_library, true),
+            cell(numbers.format(exports), "Narração local", R.drawable.ic_reader_voice, true))
+        pair(cell(numbers.format(books.sumOf { it.pageCount }), "Páginas", R.drawable.ic_reader_page, true),
+            cell(numbers.format(history.pagesRead), "Páginas lidas", R.drawable.ic_app_check, true))
+        ui.append(content, ui.card().apply {
+            addView(ui.heading("Atividade de leitura"))
+            val total = history.dailyReadingMs.sum()
+            addView(ui.label(if (total > 0) "Últimos 7 dias neste aparelho · ${durationLabel(total)} lidos"
+                else "A atividade diária será registrada a partir desta revisão.", 13f, ui.muted))
+            val peak = history.dailyReadingMs.maxOrNull()?.coerceAtLeast(1L) ?: 1L
+            ui.append(this, LinearLayout(this@MainActivity).apply {
+                history.dailyReadingMs.forEachIndexed { index, millis ->
+                    val day = java.time.LocalDate.now().minusDays((6 - index).toLong())
+                    val label = day.format(DateTimeFormatter.ofPattern("dd/MM"))
+                    addView(ui.column().apply {
+                        gravity = Gravity.CENTER_HORIZONTAL
+                        contentDescription = "$label · ${durationLabel(millis)}"
+                        addView(FrameLayout(this@MainActivity).apply {
+                            background = ui.shape(ui.raised, 6)
+                            if (millis > 0) addView(View(this@MainActivity).apply {
+                                background = ui.shape(ui.accent, 6)
+                            }, FrameLayout.LayoutParams(-1, dp((millis.toDouble() / peak * 33).toInt().coerceAtLeast(3)),
+                                Gravity.BOTTOM))
+                        }, LinearLayout.LayoutParams(dp(13), dp(33)))
+                        addView(ui.label(label, 10f, ui.muted))
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
                 }
-                cell.addView(TextView(this).apply {
-                    text = value
-                    textSize = 19f
-                    gravity = Gravity.CENTER
-                    setTextColor(textColor())
-                })
-                cell.addView(TextView(this).apply {
-                    text = caption
-                    textSize = 11f
-                    gravity = Gravity.CENTER
-                    setTextColor(textColor())
-                })
-                row.addView(cell, LinearLayout.LayoutParams(0, dp(112), 1f).apply {
-                    rightMargin = dp(4)
-                })
-            }
-            content.addView(row)
-        }
-        fun duration(millis: Long): String {
-            val minutes = millis / 60_000
-            return when {
-                minutes >= 60 -> "${minutes / 60}h ${minutes % 60}min"
-                minutes > 0 -> "${minutes}min"
-                else -> "${millis / 1000}s"
-            }
-        }
-        section("Visão geral")
-        cells(books.size.toString() to "Na biblioteca",
-            duration(history.readingMs) to "Duração total de leitura",
-            duration(history.narrationMs) to "Duração de narração",
-            history.completed.toString() to "Itens completos")
-        section("Itens")
-        cells(history.started.toString() to "Iniciados",
-            books.count { book -> File(book.folder, "exports").listFiles()?.any { it.extension.equals("mp3", true) } == true }
-                .toString() to "Narração local",
-            books.sumOf { it.pageCount }.toString() to "Páginas",
-            history.pagesRead.toString() to "Páginas lidas")
-        scroll.addView(content)
-        screen.addView(scroll)
+            })
+        }, gap = 17)
         setContentView(screen)
     }
 
@@ -1780,71 +1767,78 @@ class MainActivity : Activity() {
 
     private fun showDataSettings() {
         screenMode = "data_settings"
-        val screen = subScreen("Dados e Armazenamento") { showSettings() }
-        val scroll = ScrollView(this)
-        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        fun description(text: String): TextView = TextView(this).apply {
-            this.text = text
-            textSize = 13f
-            setTextColor(textColor())
-            setPadding(dp(8), dp(2), dp(8), dp(12))
-        }
-        val chooseStorage = {
+        val ui = AppUi(this, darkMode())
+        val (screen, content) = preferencesScreen(ui, "Dados e Armazenamento") { showSettings() }
+        val locationCard = ui.card()
+        locationCard.addView(ui.heading("Local de armazenamento", R.drawable.ic_reader_folder))
+        val path = location.label()
+        ui.append(locationCard, LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = ui.shape(ui.background, 8, line = true)
+            addView(ui.label(path, 12f).apply {
+                typeface = android.graphics.Typeface.MONOSPACE
+                setPadding(dp(10), dp(6), 0, dp(6))
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(ui.icon(R.drawable.ic_app_copy, "Copiar local de armazenamento") { copyText("Local de armazenamento", path) },
+                LinearLayout.LayoutParams(dp(43), dp(43)))
+        })
+        ui.append(locationCard, ui.button("Alterar pasta de armazenamento", line = false) {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                     Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
             }, chooseStorageRequest)
-        }
-        content.addView(button("Local de Armazenamento") { chooseStorage() })
-        content.addView(description(location.label()).apply { setOnClickListener { chooseStorage() } })
-        val backupActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        backupActions.addView(button("Criar backup") {
-            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "application/zip"
-                putExtra(Intent.EXTRA_TITLE, "Rever-backup-${System.currentTimeMillis()}.zip")
-            }, createBackupRequest)
-        }, LinearLayout.LayoutParams(0, dp(52), 1f).apply { rightMargin = dp(4) })
-        backupActions.addView(button("Restaurar backup") {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "application/zip"
-            }, restoreBackupRequest)
-        }, LinearLayout.LayoutParams(0, dp(52), 1f))
-        content.addView(backupActions)
+        }.apply { setTextColor(ui.accentInk); gravity = Gravity.START or Gravity.CENTER_VERTICAL }, 40, 4)
+        ui.append(content, locationCard)
+
+        val backupCard = ui.card()
+        backupCard.addView(ui.heading("Backup"))
+        ui.append(backupCard, LinearLayout(this).apply {
+            addView(ui.button("Criar backup", R.drawable.ic_app_download) {
+                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "application/zip"
+                    putExtra(Intent.EXTRA_TITLE, "Rever-backup-${System.currentTimeMillis()}.zip")
+                }, createBackupRequest)
+            }, LinearLayout.LayoutParams(0, dp(47), 1f).apply { marginEnd = dp(8) })
+            addView(ui.button("Restaurar backup", R.drawable.ic_app_refresh) {
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "application/zip"
+                }, restoreBackupRequest)
+            }, LinearLayout.LayoutParams(0, dp(47), 1f))
+        })
         val frequencies = listOf(0L to "Desligado", 6L to "A cada 6h", 12L to "A cada 12h",
             24L to "Diariamente", 48L to "A cada 2 dias", 168L to "Semanalmente")
-        val current = frequencies.firstOrNull { it.first == backup.frequencyHours() }?.second ?: "A cada 12h"
-        content.addView(button("Frequência de backup automático: $current") {
-            AlertDialog.Builder(this).setTitle("Frequência de backup automático")
-                .setSingleChoiceItems(frequencies.map { it.second }.toTypedArray(),
-                    frequencies.indexOfFirst { it.first == backup.frequencyHours() }) { dialog, which ->
-                    backup.setFrequency(frequencies[which].first)
-                    dialog.dismiss()
-                    showDataSettings()
-                }.setNegativeButton("Cancelar", null).show()
-        })
-        content.addView(description(lastBackupDescription() + " • Downloads/Rever/Backups"))
-        content.addView(TextView(this).apply {
-            text = "Uso de armazenamento"
-            textSize = 19f
-            setTextColor(textColor())
-            setPadding(dp(6), dp(18), 0, dp(8))
-        })
-        val usageBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            background = GradientDrawable().apply { cornerRadius = dp(9).toFloat(); setColor(0xFFD9E2E9.toInt()) }
+        val selected = frequencies.indexOfFirst { it.first == backup.frequencyHours() }.takeIf { it >= 0 } ?: 2
+        ui.append(backupCard, ui.settingsRow("Frequência de backup automático", frequencies[selected].second,
+            R.drawable.ic_app_clock) {
+            ui.showChoices("Frequência de backup automático", "",
+                frequencies.map { (hours, label) ->
+                    AppUi.Choice(label, if (hours == 0L) "Não fazer backup automático" else "")
+                }, selected, centered = true) { index ->
+                if (index != selected) backup.setFrequency(frequencies[index].first)
+                showDataSettings()
+            }
+        }.apply { background = ui.touch(ui.surface, line = true) })
+        ui.append(backupCard, ui.label(lastBackupDescription() + " · Downloads/Rever/Backups", 12f, ui.muted))
+        ui.append(content, backupCard, gap = 13)
+
+        val usage = ui.card()
+        usage.addView(ui.heading("Uso de armazenamento", R.drawable.ic_app_storage))
+        val bar = LinearLayout(this).apply {
+            background = ui.shape(ui.raised, 12)
             clipToOutline = true
         }
-        content.addView(usageBar, LinearLayout.LayoutParams(-1, dp(18)))
-        val legend = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(8), 0, dp(12))
-        }
-        content.addView(legend)
-        content.addView(button("Limpar o cachê dos PDFs") {
-            AlertDialog.Builder(this).setTitle("Limpar o cachê dos PDFs?")
-                .setMessage("Os arquivos temporários dos PDFs serão removidos. Eles poderão ser criados novamente quando necessários.")
+        ui.append(usage, bar, 15)
+        val legend = ui.column()
+        ui.append(usage, legend)
+        ui.append(content, usage, gap = 13)
+
+        val cache = ui.card()
+        cache.addView(ui.heading("Cache"))
+        ui.append(cache, ui.button("Limpar o cache dos PDFs", R.drawable.ic_app_trash) {
+            AlertDialog.Builder(this).setTitle("Limpar o cache dos PDFs?")
+                .setMessage("Os arquivos temporários serão removidos e poderão ser recriados quando necessário.")
                 .setNegativeButton("Cancelar", null)
                 .setPositiveButton("Limpar") { _, _ ->
                     io.execute {
@@ -1853,55 +1847,44 @@ class MainActivity : Activity() {
                             viewer.clearRenderCache()
                             Toast.makeText(this, if (removed) "Cache limpo." else "Parte do cache não pôde ser limpa.",
                                 Toast.LENGTH_LONG).show()
-                            showDataSettings()
+                            if (screenMode == "data_settings") showDataSettings()
                         }
                     }
                 }.show()
-        })
-        val cacheSize = description("Calculando cache…")
-        content.addView(cacheSize)
-        scroll.addView(content)
-        screen.addView(scroll)
+        }, 44)
+        val cacheSize = ui.label("Calculando cache…", 12f, ui.muted)
+        ui.append(cache, cacheSize)
+        ui.append(content, cache, gap = 13)
         setContentView(screen)
         io.execute {
             val stat = StatFs(Environment.getDataDirectory().path)
             val total = stat.totalBytes.coerceAtLeast(1L)
             val available = stat.availableBytes.coerceIn(0L, total)
             val external = try { location.primaryDeviceBytes() } catch (_: Exception) { 0L }
-            val own = (directorySize(filesDir) + directorySize(cacheDir) + external)
-                .coerceIn(0L, total - available)
-            val other = (total - available - own).coerceAtLeast(0L)
+            val own = (directorySize(filesDir) + directorySize(cacheDir) + external).coerceIn(0L, total - available)
             val cacheBytes = pdfCacheFiles().sumOf(::directorySize)
             runOnUiThread {
-                if (screenMode != "data_settings") return@runOnUiThread
+                if (!screen.isAttachedToWindow) return@runOnUiThread
                 cacheSize.text = "Em cache: ${formatBytes(cacheBytes)}"
-                usageBar.removeAllViews()
-                legend.removeAllViews()
-                val parts = listOf(Triple(own, "Rever", 0xFF438CE8.toInt()),
-                    Triple(other, "Outros dados", 0xFF8793A1.toInt()),
-                    Triple(available, "Disponível", 0xFFB6D5BA.toInt()))
+                val parts = listOf(Triple(own, "Rever", ui.accent),
+                    Triple(total - available - own, "Outros dados", 0xFF526170.toInt()),
+                    Triple(available, "Disponível", 0xFF31C39A.toInt()))
                 for ((bytes, label, color) in parts) {
-                    usageBar.addView(View(this).apply { setBackgroundColor(color) },
-                        LinearLayout.LayoutParams(0, -1, bytes.toFloat().coerceAtLeast(0.01f)))
-                    val row = LinearLayout(this).apply {
-                        orientation = LinearLayout.HORIZONTAL
+                    if (bytes > 0) bar.addView(View(this).apply { setBackgroundColor(color) },
+                        LinearLayout.LayoutParams(0, -1, bytes.toFloat()))
+                    legend.addView(LinearLayout(this).apply {
                         gravity = Gravity.CENTER_VERTICAL
-                    }
-                    row.addView(View(this).apply {
-                        background = GradientDrawable().apply {
-                            shape = GradientDrawable.OVAL
-                            setColor(color)
-                        }
-                    }, LinearLayout.LayoutParams(dp(10), dp(10)).apply { rightMargin = dp(8) })
-                    row.addView(TextView(this).apply {
-                        text = "$label  ${formatBytes(bytes)}"
-                        textSize = 14f
-                        setTextColor(textColor())
-                    })
-                    legend.addView(row, LinearLayout.LayoutParams(-1, dp(25)))
+                        addView(View(this@MainActivity).apply { background = ui.shape(color, 8) },
+                            LinearLayout.LayoutParams(dp(9), dp(9)).apply { marginEnd = dp(8) })
+                        addView(ui.label("$label · ${formatBytes(bytes)}", 13f))
+                    }, LinearLayout.LayoutParams(-1, dp(25)))
                 }
             }
         }
+    }
+
+    private fun copyText(label: String, value: String) {
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(label, value))
     }
 
     private fun directorySize(file: File): Long = if (file.isFile) file.length()
@@ -1958,47 +1941,47 @@ class MainActivity : Activity() {
     private fun showCategories() {
         queueStorageSync()
         screenMode = "categories"
-        val screen = FrameLayout(this).apply { setBackgroundColor(backgroundColor()) }
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(14), dp(18), dp(80))
+        val ui = AppUi(this, darkMode())
+        val (screen, content) = preferencesScreen(ui, "Editar categorias", ::leaveCategories)
+        ui.append(content, ui.label("Gerencie e reordene as categorias da biblioteca", 14f, ui.muted))
+        val categories = categoryStore.all()
+        val counts = mutableMapOf<String, Int>()
+        for (book in loadBooks()) {
+            categoryStore.membership(book.folder).forEach { id -> counts[id] = counts.getOrDefault(id, 0) + 1 }
         }
-        val heading = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        fun move(category: BookCategory, destination: Int) {
+            val current = categoryStore.all().indexOfFirst { it.id == category.id }
+            if (current < 0 || current == destination) return
+            categoryStore.move(category.id, destination - current)
+            showCategories()
         }
-        heading.addView(button("←") { leaveCategories() }.apply {
-            contentDescription = "Voltar"
-            textSize = 23f
-            minWidth = 0
-            minimumWidth = 0
-            setPadding(0, 0, 0, 0)
-        }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(10) })
-        heading.addView(TextView(this).apply {
-            text = "Editar categorias"
-            textSize = 26f
-            setTextColor(textColor())
-        })
-        content.addView(heading, LinearLayout.LayoutParams(-1, dp(56)))
-        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        for ((index, category) in categoryStore.all().withIndex()) {
+        categories.forEachIndexed { index, category ->
             val row = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(0, dp(5), 0, dp(5))
-            }
-            val titleRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(6), dp(8), dp(6), dp(8))
+                background = ui.shape(ui.surface, 12, line = true)
             }
-            titleRow.addView(TextView(this).apply {
-                text = category.name
-                textSize = 18f
-                setTextColor(textColor())
+            val drag = ui.icon(R.drawable.ic_app_drag, "Arrastar ${category.name}") {}
+            drag.setOnLongClickListener {
+                categories.size > 1 && it.startDragAndDrop(null, View.DragShadowBuilder(row), category, 0)
+            }
+            row.addView(drag, LinearLayout.LayoutParams(dp(38), dp(44)))
+            row.addView(ui.column().apply {
+                addView(ui.label(category.name, 15f))
+                val count = counts[category.id] ?: 0
+                addView(ui.label(if (count == 1) "1 livro" else "$count livros", 12f, ui.muted))
             }, LinearLayout.LayoutParams(0, -2, 1f))
-            titleRow.addView(iconButton("✎", "Editar ${category.name}") {
-                showCategoryDialog(category)
-            })
-            titleRow.addView(iconButton("🗑", "Excluir ${category.name}") {
+            fun action(icon: Int, description: String, color: Int, enabled: Boolean = true, click: () -> Unit) {
+                row.addView(ui.icon(icon, description, click).apply {
+                    isEnabled = enabled
+                    alpha = if (enabled) 1f else .4f
+                    setColorFilter(color)
+                    background = ui.touch(ui.raised, 7, line = true)
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                }, LinearLayout.LayoutParams(dp(37), dp(42)).apply { marginStart = dp(3) })
+            }
+            action(R.drawable.ic_app_edit, "Editar ${category.name}", ui.accentInk) { showCategoryDialog(category) }
+            action(R.drawable.ic_app_trash, "Excluir ${category.name}", 0xFFED7379.toInt()) {
                 AlertDialog.Builder(this).setTitle("Excluir ${category.name}?")
                     .setMessage("Os PDFs dessa categoria voltarão para Padrão se não pertencerem a outra categoria.")
                     .setNegativeButton("Cancelar", null)
@@ -2010,27 +1993,34 @@ class MainActivity : Activity() {
                             Toast.makeText(this, error.message ?: "Falha ao excluir categoria", Toast.LENGTH_LONG).show()
                         }
                     }.show()
-            })
-            row.addView(titleRow)
-            val orderRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            orderRow.addView(iconButton("↑", "Mover ${category.name} para cima") {
-                categoryStore.move(category.id, -1)
-                showCategories()
-            }.apply { isEnabled = index > 0 })
-            orderRow.addView(iconButton("↓", "Mover ${category.name} para baixo") {
-                categoryStore.move(category.id, 1)
-                showCategories()
-            }.apply { isEnabled = index < categoryStore.all().lastIndex })
-            row.addView(orderRow)
-            rows.addView(row)
+            }
+            action(R.drawable.ic_reader_up, "Mover ${category.name} para cima", ui.ink, index > 0) { move(category, index - 1) }
+            action(R.drawable.ic_reader_down, "Mover ${category.name} para baixo", ui.ink, index < categories.lastIndex) {
+                move(category, index + 1)
+            }
+            row.setOnDragListener { _, event ->
+                val source = event.localState as? BookCategory ?: return@setOnDragListener false
+                when (event.action) {
+                    DragEvent.ACTION_DRAG_ENTERED -> row.background = ui.shape(ui.raised, 12, line = true)
+                    DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED ->
+                        row.background = ui.shape(ui.surface, 12, line = true)
+                    DragEvent.ACTION_DROP -> move(source, index)
+                }
+                true
+            }
+            ui.append(content, row, gap = 13)
         }
-        content.addView(ScrollView(this).apply { addView(rows) }, LinearLayout.LayoutParams(-1, 0, 1f))
-        screen.addView(content, FrameLayout.LayoutParams(-1, -1))
-        screen.addView(button("+ Adicionar") { showCategoryDialog(null) },
-            FrameLayout.LayoutParams(-2, dp(52), Gravity.END or Gravity.BOTTOM).apply {
-                rightMargin = dp(18)
-                bottomMargin = dp(18)
-            })
+        if (categories.size > 1) ui.append(content, ui.label("Segure a alça e arraste ou use as setas para reordenar.", 13f, ui.muted))
+        ui.append(content, ui.button("Nova categoria", R.drawable.ic_reader_add, dashed = true) {
+            showCategoryDialog(null)
+        }, 48, 14)
+        val footer = LinearLayout(this).apply {
+            gravity = Gravity.END
+            setPadding(dp(14), dp(8), dp(14), dp(14))
+            addView(ui.button("Adicionar", R.drawable.ic_reader_add, primary = true) { showCategoryDialog(null) },
+                LinearLayout.LayoutParams(-2, dp(46)))
+        }
+        screen.addView(footer)
         setContentView(screen)
     }
 
@@ -2094,66 +2084,50 @@ class MainActivity : Activity() {
 
     private fun showAbout() {
         screenMode = "about"
-        val screen = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val ui = AppUi(this, darkMode())
+        val (screen, content) = preferencesScreen(ui, "Sobre") { showSettings() }
+        val identity = ui.column().apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(18), dp(14), dp(18), dp(18))
-            setBackgroundColor(backgroundColor())
+            setPadding(0, dp(16), 0, dp(8))
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.rever)
+                contentDescription = "Ícone do Rever"
+            }, LinearLayout.LayoutParams(dp(104), dp(104)))
+            addView(ui.label("Rever", 24f, bold = true), LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
         }
-        val heading = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        heading.addView(button("←") {
-            screenMode = "settings"
-            showSettings()
-        }.apply {
-            contentDescription = "Voltar"
-            textSize = 23f
-            minWidth = 0
-            minimumWidth = 0
-            setPadding(0, 0, 0, 0)
-        }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(10) })
-        heading.addView(TextView(this).apply {
-            text = "Sobre"
-            textSize = 26f
-            setTextColor(textColor())
-        })
-        screen.addView(heading, LinearLayout.LayoutParams(-1, dp(56)))
-        screen.addView(ImageView(this).apply {
-            setImageResource(R.drawable.rever)
-            contentDescription = "Ícone do Rever"
-        }, LinearLayout.LayoutParams(dp(96), dp(96)).apply { topMargin = dp(20); bottomMargin = dp(18) })
-        screen.addView(View(this).apply { setBackgroundColor(textColor()) },
-            LinearLayout.LayoutParams(-1, dp(1)))
-        screen.addView(TextView(this).apply {
-            text = "Versão"
-            textSize = 16f
-            setTextColor(textColor())
-            gravity = Gravity.CENTER
-        }, LinearLayout.LayoutParams(-1, dp(36)))
+        content.addView(identity)
+        ui.append(content, ui.line(), height = 1, gap = 6)
         val version = installedVersion()
-        val versionText = TextView(this).apply {
-            text = "stable $version (ainda não publicada)"
-            textSize = 16f
-            setTextColor(textColor())
+        val releaseDate = assets.open("release-date.txt").bufferedReader().use { it.readText().trim() }
+        val date = java.time.LocalDate.parse(releaseDate).format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+        content.addView(ui.label("Versão", 14f, ui.muted).apply {
             gravity = Gravity.CENTER
+            setPadding(0, dp(9), 0, dp(3))
+        }, LinearLayout.LayoutParams(-1, -2))
+        content.addView(ui.label("stable $version ($date)", 16f).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(8))
+        }, LinearLayout.LayoutParams(-1, -2))
+        fun link(title: String, detail: String, icon: Int, action: () -> Unit): View =
+            ui.settingsRow(title, detail, icon, action = action).apply {
+                background = ui.touch(ui.surface, line = true)
+                ui.append(content, this)
+            }
+        link("Procurar atualizações", "Verificar se há nova versão disponível", R.drawable.ic_app_refresh) {
+            checkForUpdates(manual = true)
         }
-        screen.addView(versionText, LinearLayout.LayoutParams(-1, dp(36)))
-        screen.addView(button("Procurar atualizações") { checkForUpdates(manual = true) })
-        screen.addView(button("O que há de novo") { showChangelog() })
-        screen.addView(button("Ir para repositório") {
+        link("O que há de novo", "Notas de versão e melhorias", R.drawable.ic_app_star, ::showChangelog)
+        link("Ir para repositório", "Código-fonte e documentação", R.drawable.ic_app_code) {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(updateManager.repositoryUrl)))
-        })
-        val aboutRever = button("Sobre o Rever") {
+        }
+        val aboutRever = link("Sobre o Rever", "Informações sobre o aplicativo", R.drawable.ic_app_info) {
             if (!developerUnlocked) showReadme()
             developerUnlocked = false
         }
         val unlockDeveloper = Runnable {
             if (!getPreferences(MODE_PRIVATE).getBoolean("developer_options", false)) {
                 getPreferences(MODE_PRIVATE).edit().putBoolean("developer_options", true).apply()
-                Toast.makeText(this, "Opções de desenvolvedor habilitadas em Configurações.",
-                    Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Opções de desenvolvedor habilitadas em Configurações.", Toast.LENGTH_LONG).show()
             }
             developerUnlocked = true
         }
@@ -2169,23 +2143,16 @@ class MainActivity : Activity() {
                         event.x > view.width + limit || event.y > view.height + limit)
                         developerHandler.removeCallbacks(unlockDeveloper)
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                    developerHandler.removeCallbacks(unlockDeveloper)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> developerHandler.removeCallbacks(unlockDeveloper)
             }
             false
         }
-        screen.addView(aboutRever)
         setContentView(screen)
         io.execute {
             val release = try { updateManager.current(version) } catch (_: Exception) { null }
-            if (release != null) runOnUiThread {
-                if (screenMode == "about") {
-                    versionText.text = "stable $version (${releaseDate(release.publishedAt)})"
-                    if (release.notes.isNotBlank()) getPreferences(MODE_PRIVATE).edit()
-                        .putString("current_changelog_version", version)
-                        .putString("current_changelog_body", release.notes).apply()
-                }
-            }
+            if (release != null && release.notes.isNotBlank()) getPreferences(MODE_PRIVATE).edit()
+                .putString("current_changelog_version", version)
+                .putString("current_changelog_body", release.notes).apply()
         }
     }
 
@@ -2204,74 +2171,88 @@ class MainActivity : Activity() {
 
     private fun showDeveloperOptions() {
         screenMode = "developer_options"
-        val screen = subScreen("Opções de desenvolvedor") { showSettings() }
-        screen.addView(TextView(this).apply {
-            text = "Sincronização privada com o Rever do PC via Tailscale Serve. O PC precisa estar ligado e com o serviço ativo."
-            setTextColor(textColor())
-            setPadding(0, dp(10), 0, dp(12))
-        })
+        val ui = AppUi(this, darkMode())
+        val (screen, content) = preferencesScreen(ui, "Opções de desenvolvedor") { showSettings() }
+        val connection = ui.card()
+        connection.addView(ui.heading("Sincronização privada com o Rever do PC via Tailscale Serve"))
+        ui.append(connection, ui.label("O PC precisa estar ligado e com o serviço ativo.", 13f, ui.muted), gap = 5)
         val prefs = getPreferences(MODE_PRIVATE)
-        val endpoint = EditText(this).apply {
-            hint = "https://seu-pc.sua-tailnet.ts.net"
+        fun input(label: String, key: String, inputTypeValue: Int) = EditText(this).apply {
+            hint = label
             setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            setText(prefs.getString("rever_sync_endpoint", ""))
+            inputType = InputType.TYPE_CLASS_TEXT or inputTypeValue
+            setText(prefs.getString(key, ""))
+            setTextColor(ui.ink)
+            setHintTextColor(ui.muted)
+            textSize = 14f
+            setPadding(dp(10), 0, dp(8), 0)
         }
-        val token = EditText(this).apply {
-            hint = "Token exibido no PC"
-            setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setText(prefs.getString("rever_sync_token", ""))
-        }
-        screen.addView(endpoint)
-        screen.addView(token)
+        val endpoint = input("https://seu-pc.sua-tailnet.ts.net", "rever_sync_endpoint", InputType.TYPE_TEXT_VARIATION_URI)
+        val token = input("Token exibido no PC", "rever_sync_token", InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        ui.append(connection, LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = ui.shape(ui.background, 9, line = true)
+            addView(endpoint, LinearLayout.LayoutParams(0, dp(44), 1f))
+            endpoint.background = null
+            addView(ui.icon(R.drawable.ic_app_copy, "Copiar endereço do PC") {
+                copyText("Endereço do PC", endpoint.text.toString().trim())
+            }, LinearLayout.LayoutParams(dp(43), dp(44)))
+        })
+        ui.append(connection, token.apply { background = ui.shape(ui.background, 9, line = true) }, 44)
         fun save() {
             prefs.edit().putString("rever_sync_endpoint", endpoint.text.toString().trim())
                 .putString("rever_sync_token", token.text.toString().trim()).apply()
         }
-        screen.addView(button("Salvar conexão") {
+        ui.append(connection, ui.button("Salvar conexão", R.drawable.ic_app_check) {
             save()
             Toast.makeText(this, "Conexão salva.", Toast.LENGTH_SHORT).show()
-        })
-        screen.addView(button(if (prefs.getBoolean("rever_sync_enabled", false))
-            "Sincronização automática: ligada" else "Sincronização automática: desligada") {
-            save()
-            val enabled = !prefs.getBoolean("rever_sync_enabled", false)
-            prefs.edit().putBoolean("rever_sync_enabled", enabled).apply()
-            if (enabled) {
-                queueReverSync(immediate = true)
+        }, 44)
+        val autoSync = Switch(this).apply {
+            text = "Sincronização automática"
+            setTextColor(ui.ink)
+            setPadding(dp(8), 0, dp(7), 0)
+            background = ui.shape(ui.surface, 10, line = true)
+            isChecked = prefs.getBoolean("rever_sync_enabled", false)
+            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(ui.accent, ui.outline))
+            setOnCheckedChangeListener { _, enabled ->
+                save()
+                prefs.edit().putBoolean("rever_sync_enabled", enabled).apply()
                 reverSyncHandler.removeCallbacks(reverSyncPoll)
-                reverSyncHandler.postDelayed(reverSyncPoll, 60_000)
-            } else {
-                reverSyncHandler.removeCallbacks(scheduledReverSync)
-                reverSyncHandler.removeCallbacks(reverSyncPoll)
-                pendingReverPublish = false
+                if (enabled) {
+                    queueReverSync(immediate = true)
+                    reverSyncHandler.postDelayed(reverSyncPoll, 60_000)
+                } else {
+                    reverSyncHandler.removeCallbacks(scheduledReverSync)
+                    pendingReverPublish = false
+                }
             }
-            showDeveloperOptions()
-        })
-        screen.addView(TextView(this).apply {
-            text = "Sincronizar nos dois sentidos:"
-            setTextColor(textColor())
-            setPadding(0, dp(16), 0, dp(4))
-        })
+        }
+        ui.append(connection, autoSync, 55)
+        ui.append(content, connection)
+        val scope = ui.card()
+        scope.addView(ui.heading("Sincronizar nos dois sentidos"))
         for ((key, label) in listOf("pdfs" to "PDFs", "states" to "Pontos de leitura",
-            "stats" to "Estatísticas", "exceptions" to "Exceções de áudio",
-            "pronunciation" to "Pronúncia")) {
-            screen.addView(android.widget.CheckBox(this).apply {
+            "stats" to "Estatísticas", "exceptions" to "Exceções de áudio", "pronunciation" to "Pronúncia")) {
+            scope.addView(android.widget.CheckBox(this).apply {
                 text = label
-                setTextColor(textColor())
+                setTextColor(ui.ink)
+                buttonTintList = ColorStateList.valueOf(ui.accent)
                 isChecked = prefs.getBoolean("rever_sync_$key", true)
                 setOnCheckedChangeListener { _, checked ->
                     prefs.edit().putBoolean("rever_sync_$key", checked).apply()
                     if (checked) queueReverSync(immediate = true)
                 }
-            })
+            }, LinearLayout.LayoutParams(-1, dp(41)))
         }
-        screen.addView(button("Sincronizar agora") {
+        ui.append(scope, ui.button("Sincronizar agora", R.drawable.ic_app_refresh, primary = true) {
             save()
             syncWithPc(true, true)
-        })
+        }, 45)
+        ui.append(content, scope, gap = 13)
+        screen.isFocusableInTouchMode = true
         setContentView(screen)
+        screen.requestFocus()
     }
 
     private fun syncWithPc(manual: Boolean, publish: Boolean) {
@@ -2340,26 +2321,74 @@ class MainActivity : Activity() {
 
     private fun showCrashReports() {
         val reports = CrashReporter.reports(this)
-        if (reports.isEmpty()) {
-            AlertDialog.Builder(this).setTitle("Relatórios de falha")
-                .setMessage("Nenhuma falha foi registrada neste aparelho.")
-                .setPositiveButton("OK", null).show()
-            return
+        val ui = AppUi(this, darkMode())
+        val dialog = ui.panelDialog()
+        val content = ui.card().apply { background = ui.shape(ui.surface, 22) }
+        content.addView(ui.heading("Relatórios de falha"))
+        ui.append(content, ui.label("Logs recentes do aplicativo", 13f, ui.muted), gap = 4)
+        val rows = ui.column()
+        if (reports.isEmpty()) rows.addView(ui.label("Nenhuma falha foi registrada neste aparelho.", 14f, ui.muted))
+        for (report in reports) {
+            rows.addView(ui.line())
+            rows.addView(LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(6), 0, dp(6))
+                val reportIcon = ImageView(this@MainActivity).apply {
+                    setImageResource(R.drawable.ic_app_report)
+                    setColorFilter(ui.muted)
+                }
+                addView(reportIcon, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(8) })
+                addView(ui.column().apply {
+                    addView(ui.label(report.name, 13f).apply {
+                        setOnClickListener { saveFile(report) }
+                        contentDescription = "Salvar ${report.name}"
+                    })
+                    val whenText = Instant.ofEpochMilli(report.lastModified()).atZone(ZoneId.systemDefault())
+                        .format(DateTimeFormatter.ofPattern("dd/MM/yyyy · HH:mm"))
+                    addView(ui.label(whenText, 11f, ui.muted))
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(ui.icon(R.drawable.ic_app_share, "Compartilhar ${report.name}") {
+                    shareFile(report)
+                }, LinearLayout.LayoutParams(dp(44), dp(44)))
+                if (report.extension == "log") addView(ui.icon(R.drawable.ic_app_copy, "Copiar ${report.name}") {
+                    try {
+                        if (report.length() > 256 * 1024) {
+                            Toast.makeText(this@MainActivity, "Relatório muito grande para copiar. Toque no nome para salvar.",
+                                Toast.LENGTH_LONG).show()
+                        } else copyText(report.name, report.readText())
+                    } catch (error: Exception) {
+                        Toast.makeText(this@MainActivity, error.message ?: "Não foi possível ler o relatório.",
+                            Toast.LENGTH_LONG).show()
+                    }
+                }, LinearLayout.LayoutParams(dp(44), dp(44)))
+            })
         }
-        AlertDialog.Builder(this).setTitle("Relatórios de falha")
-            .setItems(reports.map { it.name }.toTypedArray()) { _, index ->
-                val report = reports[index]
-                AlertDialog.Builder(this).setTitle(report.name)
-                    .setItems(arrayOf("Salvar arquivo", "Compartilhar arquivo")) { _, action ->
-                        if (action == 0) saveFile(report) else shareFile(report)
-                    }.show()
-            }.setNegativeButton("Fechar", null).show()
+        val scroll = ScrollView(this).apply { addView(rows) }
+        val metrics = resources.displayMetrics
+        scroll.measure(View.MeasureSpec.makeMeasureSpec(metrics.widthPixels - dp(28), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec((metrics.heightPixels * .61f).toInt(), View.MeasureSpec.AT_MOST))
+        content.addView(scroll, LinearLayout.LayoutParams(-1, scroll.measuredHeight).apply { topMargin = dp(12) })
+        content.addView(ui.line())
+        val footer = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        if (reports.isNotEmpty()) footer.addView(ui.button("Limpar logs", line = false) {
+            AlertDialog.Builder(this).setTitle("Limpar relatórios de falha?")
+                .setMessage("Os relatórios listados serão apagados deste aparelho.")
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Limpar") { _, _ ->
+                    val ok = reports.map { !it.exists() || it.delete() }.all { it }
+                    dialog.dismiss()
+                    if (!ok) Toast.makeText(this, "Alguns relatórios não puderam ser apagados.", Toast.LENGTH_LONG).show()
+                    showCrashReports()
+                }.show()
+        }.apply { setTextColor(if (darkMode()) 0xFFFF8E93.toInt() else 0xFFB82939.toInt()) },
+            LinearLayout.LayoutParams(-2, dp(44)))
+        footer.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        footer.addView(ui.button("Fechar", line = false) { dialog.dismiss() }.apply {
+            setTextColor(ui.accentInk)
+        }, LinearLayout.LayoutParams(-2, dp(44)))
+        ui.append(content, footer, gap = 4)
+        ui.showPanel(dialog, content)
     }
-
-    private fun releaseDate(value: String): String = try {
-        Instant.parse(value).atZone(ZoneId.systemDefault())
-            .format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
-    } catch (_: Exception) { "ainda não publicada" }
 
     private fun showStartupChangelog() {
         val version = installedVersion()
@@ -2478,51 +2507,69 @@ class MainActivity : Activity() {
     private fun showMessages() {
         if (screenMode != "messages") messagesReturn = screenMode
         screenMode = "messages"
-        val screen = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(14), dp(18), dp(18))
-            setBackgroundColor(backgroundColor())
-        }
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        header.addView(button("←") { leaveMessages() }.apply {
-            contentDescription = "Voltar"
-            minWidth = 0
-            minimumWidth = 0
-            textSize = 23f
-            setPadding(0, 0, 0, 0)
-        }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(10) })
-        header.addView(TextView(this).apply {
-            text = "Mensagens"
-            textSize = 26f
-            setTextColor(textColor())
-        })
-        screen.addView(header, LinearLayout.LayoutParams(-1, dp(56)))
+        val ui = AppUi(this, darkMode())
+        val (screen, content) = preferencesScreen(ui, "Mensagens", ::leaveMessages)
         val release = latestRelease?.takeIf { updateManager.isNewer(it.version, installedVersion()) }
-        if (release == null) {
-            screen.addView(TextView(this).apply {
-                text = "Nenhuma atualização disponível."
-                textSize = 16f
-                setTextColor(textColor())
-            })
-        } else {
-            val skipped = getPreferences(MODE_PRIVATE).getString("skipped_update", null) == release.version
-            screen.addView(TextView(this).apply {
-                text = "Rever ${release.version}${if (skipped) " — avisos ignorados" else ""}\n\n" +
-                    release.notes.ifBlank { "Nova versão disponível." }
-                textSize = 16f
-                setTextColor(textColor())
-            })
-            screen.addView(button("Atualizar") { downloadUpdate(release) })
-            if (!skipped) screen.addView(button("Pular esta versão") {
+        val status = ui.card().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(18), dp(18), dp(18), dp(14))
+        }
+        status.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_app_bell)
+            setColorFilter(ui.accentInk)
+            background = ui.shape(ui.raised, 38, line = true)
+            setPadding(dp(17), dp(17), dp(17), dp(17))
+        }, LinearLayout.LayoutParams(dp(65), dp(65)))
+        val skipped = release != null && getPreferences(MODE_PRIVATE)
+            .getString("skipped_update", null) == release.version
+        val title = when {
+            release != null -> "Rever ${release.version} disponível"
+            latestRelease != null -> "Nenhuma atualização disponível"
+            else -> "Atualizações do Rever"
+        }
+        val details = when {
+            release != null -> release.notes.ifBlank { "Uma nova versão está disponível." } +
+                if (skipped) "\nAvisos ignorados para esta versão." else ""
+            latestRelease != null -> "Você já está utilizando a versão mais recente do Rever."
+            else -> "Consulte o GitHub para verificar se há uma versão nova."
+        }
+        ui.append(status, ui.label(title, 19f, bold = true).apply { gravity = Gravity.CENTER })
+        ui.append(status, ui.label(details, 13f, ui.muted).apply { gravity = Gravity.CENTER })
+        if (release != null) {
+            ui.append(status, ui.button("Atualizar", R.drawable.ic_app_download, primary = true) {
+                downloadUpdate(release)
+            }, 44)
+            if (!skipped) ui.append(status, ui.button("Pular esta versão") {
                 getPreferences(MODE_PRIVATE).edit().putString("skipped_update", release.version).apply()
                 getSystemService(NotificationManager::class.java).cancel(1001)
                 showMessages()
-            })
+            }, 42)
         }
-        screen.addView(button("Procurar atualizações") { checkForUpdates(manual = true) })
+        ui.append(status, ui.button("Procurar atualizações", R.drawable.ic_app_refresh, primary = release == null) {
+            checkForUpdates(manual = true)
+        }, 46, 14)
+        ui.append(content, status, gap = 15)
+        ui.append(content, ui.heading("Mensagens anteriores"), gap = 20)
+        val installed = packageManager.getPackageInfo(packageName, 0)
+        fun message(titleText: String, detail: String, millis: Long, icon: Int) {
+            val card = ui.card()
+            val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            header.addView(ui.heading(titleText, icon), LinearLayout.LayoutParams(0, -2, 1f))
+            val day = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault())
+                .format(DateTimeFormatter.ofPattern("dd 'de' MMM", Locale.forLanguageTag("pt-BR")))
+            header.addView(ui.label(day, 12f, ui.muted))
+            card.addView(header)
+            ui.append(card, ui.label(detail, 13f, ui.muted), gap = 6)
+            card.addView(ui.label("Sistema", 11f, ui.muted).apply {
+                background = ui.shape(ui.raised, 14)
+                setPadding(dp(8), dp(3), dp(8), dp(3))
+            }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(7) })
+            ui.append(content, card)
+        }
+        if (installed.lastUpdateTime > installed.firstInstallTime) message("Atualização bem-sucedida",
+            "Versão stable ${installedVersion()} instalada.", installed.lastUpdateTime, R.drawable.ic_app_check)
+        message("Boas-vindas ao Rever", "Configure suas preferências de narração e biblioteca.",
+            installed.firstInstallTime, R.drawable.ic_app_bell)
         setContentView(screen)
     }
 

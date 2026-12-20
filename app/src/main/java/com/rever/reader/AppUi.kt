@@ -102,6 +102,39 @@ internal class AppUi(private val activity: Activity, dark: Boolean) {
 
     fun column() = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
+    fun card() = column().apply {
+        background = shape(surface, 13, line = true)
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+    }
+
+    fun append(parent: LinearLayout, view: View, height: Int = -2, gap: Int = 10) {
+        parent.addView(view, LinearLayout.LayoutParams(-1, if (height < 0) height else dp(height)).apply {
+            topMargin = dp(gap)
+        })
+    }
+
+    fun heading(value: String, resource: Int = 0) = label(value, 16f, bold = true).apply {
+        if (resource != 0) {
+            setCompoundDrawablesRelative(drawable(resource, muted, 20), null, null, null)
+            compoundDrawablePadding = dp(9)
+        }
+    }
+
+    fun panelDialog(): Dialog = Dialog(activity).apply { requestWindowFeature(Window.FEATURE_NO_TITLE) }
+
+    fun showPanel(dialog: Dialog, content: View, centered: Boolean = false) {
+        dialog.setContentView(content)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(.62f)
+            setGravity(if (centered) Gravity.CENTER else Gravity.BOTTOM)
+        }
+        dialog.show()
+        val width = activity.resources.displayMetrics.widthPixels
+        dialog.window?.setLayout(if (centered) minOf(width - dp(38), dp(460)) else -1, -2)
+    }
+
     fun line() = View(activity).apply {
         setBackgroundColor(outline)
         layoutParams = LinearLayout.LayoutParams(-1, dp(1))
@@ -143,17 +176,16 @@ internal class AppUi(private val activity: Activity, dark: Boolean) {
     data class Choice(val title: String, val detail: String, val badge: String? = null)
 
     fun showChoices(title: String, detail: String, choices: List<Choice>, current: Int,
-                    confirm: String = "Confirmar", preview: ((Int) -> Unit)? = null,
+                    confirm: String = "Confirmar", preview: ((Int) -> Unit)? = null, centered: Boolean = false,
                     onSelected: (Int) -> Unit) {
         if (choices.isEmpty() || activity.isFinishing || activity.isDestroyed) return
-        val dialog = Dialog(activity)
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val dialog = panelDialog()
         val sheet = column().apply {
-            background = shape(surface, 26)
+            background = shape(surface, if (centered) 14 else 26, line = centered)
             setPadding(dp(16), dp(20), dp(16), dp(14))
         }
         sheet.addView(label(title, 22f, bold = true))
-        sheet.addView(label(detail, 14f, muted).apply { setPadding(0, dp(4), 0, dp(12)) })
+        if (detail.isNotEmpty()) sheet.addView(label(detail, 14f, muted).apply { setPadding(0, dp(4), 0, dp(12)) })
         val rows = column()
         val scroll = ScrollView(activity).apply { addView(rows) }
         val maxHeight = (activity.resources.displayMetrics.heightPixels * .50f).roundToInt()
@@ -164,9 +196,9 @@ internal class AppUi(private val activity: Activity, dark: Boolean) {
         choices.forEachIndexed { index, choice ->
             val row = LinearLayout(activity).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dp(62)
+                minimumHeight = dp(if (centered) 44 else 62)
                 setPadding(dp(8), dp(8), dp(8), dp(8))
-                background = touch(backgroundColor(), line = true)
+                background = if (centered) touch() else touch(backgroundColor(), line = true)
                 setOnClickListener {
                     selected = index
                     radios.forEachIndexed { position, radio -> radio.isChecked = position == selected }
@@ -183,7 +215,7 @@ internal class AppUi(private val activity: Activity, dark: Boolean) {
             row.addView(radio, LinearLayout.LayoutParams(dp(45), -2))
             row.addView(column().apply {
                 addView(label(choice.title, 15f, bold = true))
-                addView(label(choice.detail, 12f, muted))
+                if (choice.detail.isNotEmpty()) addView(label(choice.detail, 12f, muted))
                 choice.badge?.let { badge ->
                     addView(label(badge, 11f, accentInk).apply {
                         background = shape(raised, 10)
@@ -195,6 +227,7 @@ internal class AppUi(private val activity: Activity, dark: Boolean) {
                 preview(index)
             }, LinearLayout.LayoutParams(dp(44), dp(44)))
             rows.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+            if (centered && index < choices.lastIndex) rows.addView(line())
         }
         val footer = LinearLayout(activity).apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
@@ -212,15 +245,7 @@ internal class AppUi(private val activity: Activity, dark: Boolean) {
         scroll.measure(View.MeasureSpec.makeMeasureSpec(activity.resources.displayMetrics.widthPixels - dp(32),
             View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST))
         scroll.layoutParams.height = scroll.measuredHeight
-        dialog.setContentView(sheet)
-        dialog.window?.apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            setDimAmount(.62f)
-            setGravity(Gravity.BOTTOM)
-        }
-        dialog.show()
-        dialog.window?.setLayout(-1, -2)
+        showPanel(dialog, sheet, centered)
     }
 
     private fun backgroundColor() = background

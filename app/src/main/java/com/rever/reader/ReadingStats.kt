@@ -5,6 +5,7 @@ import android.util.AtomicFile
 import android.util.Base64
 import org.json.JSONObject
 import java.io.File
+import java.time.LocalDate
 import java.util.BitSet
 
 /** Cumulative times are stored per device so repeated syncs never count them twice. */
@@ -73,6 +74,16 @@ class ReadingStats(context: Context) {
             }
             val android = devices.optJSONObject("android") ?: JSONObject().also { devices.put("android", it) }
             android.put(key, android.optLong(key) + millis)
+            if (key == "reading_ms") {
+                val today = LocalDate.now()
+                val days = entry.optJSONObject("local_reading_days") ?: JSONObject().also {
+                    entry.put("local_reading_days", it)
+                }
+                val date = today.toString()
+                days.put(date, days.optLong(date) + millis)
+                val oldest = today.minusDays(6).toString()
+                days.keys().asSequence().filter { it < oldest }.toList().forEach { days.remove(it) }
+            }
         }
     }
 
@@ -125,8 +136,14 @@ class ReadingStats(context: Context) {
         var pages = 0
         var readingMs = 0L
         var narrationMs = 0L
+        val today = LocalDate.now()
+        val dates = (6L downTo 0L).map { today.minusDays(it).toString() }
+        val dailyReading = LongArray(dates.size)
         for (id in existingIds) {
             val entry = books.optJSONObject(id) ?: continue
+            entry.optJSONObject("local_reading_days")?.let { days ->
+                dates.forEachIndexed { index, date -> dailyReading[index] += days.optLong(date) }
+            }
             if (entry.optBoolean("started")) started++
             if (entry.optBoolean("completed")) completed++
             pages += bits(entry.optString("pages")).cardinality()
@@ -139,7 +156,7 @@ class ReadingStats(context: Context) {
                 narrationMs += values.optLong("narration_ms")
             }
         }
-        Snapshot(readingMs, narrationMs, started, completed, pages)
+        Snapshot(readingMs, narrationMs, started, completed, pages, dailyReading.toList())
     }
 
     internal fun libraryProgress(): Map<String, BookProgress> = synchronized(fileLock) {
@@ -154,5 +171,5 @@ class ReadingStats(context: Context) {
     internal data class BookProgress(val pagesRead: Int, val completed: Boolean)
 
     data class Snapshot(val readingMs: Long, val narrationMs: Long,
-        val started: Int, val completed: Int, val pagesRead: Int)
+        val started: Int, val completed: Int, val pagesRead: Int, val dailyReadingMs: List<Long>)
 }

@@ -1,5 +1,8 @@
 Rever para Android 1.2.0
 
+• Novo visual em Dados e Armazenamento, Estatísticas, Categorias, Mensagens, Relatórios de falha, Opções de desenvolvedor e Sobre.
+• Estatísticas mostra a atividade de leitura dos últimos sete dias registrada neste aparelho.
+
 • Biblioteca com capas, progresso de leitura, busca no cabeçalho e criação de categorias.
 • Configurações agrupadas por assunto e seletores de motor, idioma e voz na tela de Narração.
 • Ajustes de velocidade e tom na reprodução e amostras de voz antes da seleção.
