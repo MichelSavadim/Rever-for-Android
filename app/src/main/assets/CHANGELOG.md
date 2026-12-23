@@ -1,6 +1,8 @@
 Rever para Android 1.2.1
 
-• Toque em um dia das Estatísticas para ver os PDFs, tempos de leitura e narração, progresso acumulado e obras iniciadas ou completas.
+• A atividade dos últimos sete dias abre uma tela por data, com capas, leitura, narração e o progresso feito naquele dia.
+• O progresso diário usa o maior percentual entre páginas lidas e duração da narração da obra.
+• O aviso de atualização, o download e as novidades na primeira abertura seguem o visual atual do Rever.
 • Ao voltar do leitor, a biblioteca recupera a posição da lista. Ao iniciar o app, abre no topo da última categoria.
 
 Rever para Android 1.2.0

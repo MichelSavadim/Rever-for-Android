@@ -270,7 +270,7 @@ class MainActivity : Activity() {
                 currentPage = number
                 updatePageLabel()
                 if (!restoringReaderPage) {
-                    activeBook?.let { readingStats.markPage(it.id, number, it.pageCount) }
+                    activeBook?.let { readingStats.markPage(it.id, number, it.pageCount, mediaController?.isPlaying != true) }
                 }
             }
             onViewportMoved = { showPageControls() }
@@ -1815,43 +1815,68 @@ class MainActivity : Activity() {
     }
 
     private fun showActivityDay(ui: AppUi, day: ReadingStats.ActivityDay, booksById: Map<String, Book>) {
-        val date = day.date.format(DateTimeFormatter.ofPattern("dd 'de' MMMM", Locale.forLanguageTag("pt-BR")))
-        val body = ui.column()
+        screenMode = "statistics_day"
+        val (screen, body) = preferencesScreen(ui, "Atividade do dia", ::showStatistics)
+        val date = day.date.format(DateTimeFormatter.ofPattern("dd 'de' MMMM 'de' yyyy", Locale.forLanguageTag("pt-BR")))
+        ui.append(body, ui.label(date, 23f, bold = true))
         fun times(reading: Long, narration: Long) =
             "Leitura: ${durationLabel(reading)} · Narração: ${durationLabel(narration)}"
         if (day.books.isEmpty()) {
-            body.addView(ui.label("Nenhuma atividade registrada neste dia.", 14f, ui.muted))
+            ui.append(body, ui.label("Nenhuma atividade registrada neste dia.", 14f, ui.muted))
         } else {
-            body.addView(ui.label(times(day.readingMs, day.narrationMs), 14f, ui.ink, bold = true))
+            ui.append(body, ui.label(times(day.readingMs, day.narrationMs), 14f, ui.muted))
         }
         val entries = day.books.sortedByDescending { it.readingMs + it.narrationMs }
+        val narrationProgress = mutableListOf<Triple<Book, ReadingStats.DailyBook, TextView>>()
         for (entry in entries) {
             val book = booksById[entry.bookId] ?: continue
+            val progress = ui.label("", 13f, ui.accentInk, bold = true)
+            displayDailyProgress(progress, entry, book, 0L)
+            if (entry.narrationMediaMs > 0) narrationProgress.add(Triple(book, entry, progress))
             ui.append(body, ui.card().apply {
-                addView(ui.heading(book.title, R.drawable.ic_reader_page))
-                val timeLabel = if (entry.pagesRead == null)
-                    "Leitura: ${durationLabel(entry.readingMs)} · Narração: sem registro"
-                    else times(entry.readingMs, entry.narrationMs)
-                ui.append(this, ui.label(timeLabel, 13f, ui.muted), gap = 6)
-                val progress = entry.pagesRead?.let { readPercent(book, ReadingStats.BookProgress(it, entry.complete)) }
-                val detail = progress?.let { "Progresso acumulado no dia: $it%" }
-                    ?: "Progresso acumulado indisponível neste registro."
-                ui.append(this, ui.label(detail, 13f, ui.accentInk), gap = 4)
-                if (entry.startedThatDay || entry.completedThatDay) {
-                    val tags = LinearLayout(this@MainActivity)
-                    fun tag(label: String) {
-                        tags.addView(ui.label(label, 12f, ui.accentInk, bold = true).apply {
-                            background = ui.shape(ui.raised, 12)
-                            setPadding(dp(8), dp(4), dp(8), dp(4))
-                        }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(5) })
-                    }
-                    if (entry.startedThatDay) tag("Iniciado")
-                    if (entry.completedThatDay) tag("Completo")
-                    ui.append(this, tags, gap = 6)
-                }
+                addView(LinearLayout(this@MainActivity).apply {
+                    gravity = Gravity.TOP
+                    addView(bookCover(ui, book), LinearLayout.LayoutParams(dp(60), dp(84)).apply { marginEnd = dp(12) })
+                    addView(ui.column().apply {
+                        addView(ui.label(book.title, 16f, bold = true))
+                        ui.append(this, ui.label(times(entry.readingMs, entry.narrationMs), 13f, ui.muted), gap = 5)
+                        entry.pagesRead?.let { count ->
+                            ui.append(this, ui.label("$count / ${book.pageCount} páginas lidas", 13f, ui.muted), gap = 3)
+                        }
+                        ui.append(this, progress, gap = 5)
+                        if (entry.startedThatDay || entry.completedThatDay) {
+                            val tags = LinearLayout(this@MainActivity)
+                            fun tag(label: String) {
+                                tags.addView(ui.label(label, 12f, ui.accentInk, bold = true).apply {
+                                    background = ui.shape(ui.raised, 12)
+                                    setPadding(dp(8), dp(4), dp(8), dp(4))
+                                }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(5) })
+                            }
+                            if (entry.startedThatDay) tag("Iniciado")
+                            if (entry.completedThatDay) tag("Completo")
+                            ui.append(this, tags, gap = 6)
+                        }
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                })
             })
         }
-        ui.prompt("Atividade do dia", date, content = body)
+        setContentView(screen)
+        if (narrationProgress.isNotEmpty()) io.execute {
+            val estimates = narrationProgress.map { (book, _, _) -> DurationTimeline.cachedTotalMs(book.folder) }
+            runOnUiThread {
+                if (!screen.isAttachedToWindow) return@runOnUiThread
+                narrationProgress.forEachIndexed { index, (book, entry, progress) ->
+                    displayDailyProgress(progress, entry, book, estimates[index])
+                }
+            }
+        }
+    }
+
+    private fun displayDailyProgress(view: TextView, activity: ReadingStats.DailyBook, book: Book, totalMs: Long) {
+        val progress = activity.progress(book.pageCount, totalMs)
+        view.text = if (progress == null) "Progresso do dia indisponível neste registro."
+            else if (progress.byNarration) "${progress.percent}% no dia pela narração · ~${durationLabel(totalMs)} no total"
+            else "${progress.percent}% no dia pela leitura"
     }
 
     private fun formatBytes(bytes: Long): String {
@@ -2490,27 +2515,30 @@ class MainActivity : Activity() {
 
     private fun showStartupChangelog() {
         val version = installedVersion()
+        val code = packageManager.getPackageInfo(packageName, 0).longVersionCode
         val preferences = getPreferences(MODE_PRIVATE)
-        if (preferences.getString("seen_changelog_version", null) == version) {
+        if (preferences.getString("seen_changelog_version", null) == version &&
+            preferences.getLong("seen_changelog_code", -1L) == code) {
             checkForUpdates(manual = false)
             return
         }
-        val pendingVersion = preferences.getString("pending_changelog_version", null)
         val pendingText = preferences.getString("pending_changelog_body", null)
-        val notes = if (pendingVersion == version && !pendingText.isNullOrBlank()) pendingText
-            else currentChangelog()
-        AlertDialog.Builder(this).setTitle("Novidades da versão $version")
-            .setMessage(notes).setCancelable(false)
-            .setPositiveButton("Confirmar") { _, _ ->
+            ?.takeIf { preferences.getString("pending_changelog_version", null) == version && it.isNotBlank() }
+        val ui = AppUi(this, darkMode())
+        ui.prompt("O que há de novo", "Rever $version", icon = R.drawable.ic_app_star,
+            content = ui.document(pendingText ?: currentChangelog()),
+            actions = listOf(AppUi.Action("Começar", primary = true) { dialog ->
                 val edit = preferences.edit().putString("seen_changelog_version", version)
+                    .putLong("seen_changelog_code", code)
                     .remove("pending_changelog_version").remove("pending_changelog_body")
-                if (pendingVersion == version && !pendingText.isNullOrBlank()) edit
-                    .putString("current_changelog_version", version)
+                if (pendingText != null) edit.putString("current_changelog_version", version)
                     .putString("current_changelog_body", pendingText)
+                else edit.remove("current_changelog_version").remove("current_changelog_body")
                 edit.apply()
+                dialog.dismiss()
                 requestNotificationPermission()
                 checkForUpdates(manual = false)
-            }.show()
+            })).setCancelable(false)
     }
 
     private fun currentChangelog(): String = try {
@@ -2575,15 +2603,22 @@ class MainActivity : Activity() {
     }
 
     private fun showUpdatePrompt(release: ReverRelease) {
-        AlertDialog.Builder(this).setTitle("Rever ${release.version} disponível")
-            .setMessage(release.notes.ifBlank { "Uma nova versão está disponível." })
-            .setPositiveButton("Atualizar") { _, _ -> downloadUpdate(release) }
-            .setNeutralButton("Pular esta versão") { _, _ ->
-                getPreferences(MODE_PRIVATE).edit().putString("skipped_update", release.version).apply()
-                getSystemService(NotificationManager::class.java).cancel(1001)
-                if (screenMode == "messages") showMessages()
-            }
-            .setNegativeButton("Mais tarde", null).show()
+        val ui = AppUi(this, darkMode())
+        ui.prompt("Atualização disponível", "Rever ${release.version}", icon = R.drawable.ic_app_refresh,
+            content = ui.document(release.notes.ifBlank { "Uma nova versão está disponível." }),
+            actions = listOf(
+                AppUi.Action("Pular versão") { dialog ->
+                    dialog.dismiss()
+                    getPreferences(MODE_PRIVATE).edit().putString("skipped_update", release.version).apply()
+                    getSystemService(NotificationManager::class.java).cancel(1001)
+                    if (screenMode == "messages") showMessages()
+                },
+                AppUi.Action("Mais tarde"),
+                AppUi.Action("Atualizar", primary = true, icon = R.drawable.ic_app_download) { dialog ->
+                    dialog.dismiss()
+                    downloadUpdate(release)
+                }
+            ))
     }
 
     private fun notifyUpdate(release: ReverRelease) {
@@ -2691,24 +2726,24 @@ class MainActivity : Activity() {
 
     private fun downloadUpdate(release: ReverRelease) {
         val cancelled = AtomicBoolean(false)
+        val ui = AppUi(this, darkMode())
         val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             isIndeterminate = true
+            progressTintList = ColorStateList.valueOf(ui.accent)
+            progressBackgroundTintList = ColorStateList.valueOf(ui.outline)
+            indeterminateTintList = ColorStateList.valueOf(ui.accent)
         }
-        val status = TextView(this).apply {
-            text = "Iniciando download…"
-            setPadding(dp(20), dp(10), dp(20), dp(10))
-        }
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+        val status = ui.label("Iniciando download…", 14f, ui.muted)
+        val body = ui.card().apply {
             addView(status)
-            addView(progress)
+            ui.append(this, progress, height = 8, gap = 12)
         }
-        val dialog = AlertDialog.Builder(this).setTitle("Baixando Rever ${release.version}")
-            .setView(body).setNegativeButton("Cancelar") { _, _ -> cancelled.set(true) }
-            .setCancelable(false).create()
-        dialog.show()
+        val dialog = ui.prompt("Baixando atualização", "Rever ${release.version}", icon = R.drawable.ic_app_download,
+            centered = true, content = body, actions = listOf(AppUi.Action("Cancelar") { prompt ->
+                cancelled.set(true)
+                prompt.dismiss()
+            })).apply { setCancelable(false) }
         io.execute {
             try {
                 val apk = updateManager.download(release, cancelled::get) { received, total ->
@@ -2716,7 +2751,7 @@ class MainActivity : Activity() {
                         if (!cancelled.get()) {
                             progress.isIndeterminate = false
                             progress.progress = (received * 100 / total).toInt().coerceIn(0, 100)
-                            status.text = "${received / 1_048_576} / ${total / 1_048_576} MB"
+                            status.text = "${progress.progress}% · ${formatBytes(received)} de ${formatBytes(total)}"
                         }
                     }
                 }
@@ -2742,13 +2777,15 @@ class MainActivity : Activity() {
     private fun installUpdate(apk: File) {
         if (!packageManager.canRequestPackageInstalls()) {
             pendingInstallApk = apk
-            AlertDialog.Builder(this).setTitle("Permitir instalação")
-                .setMessage("Autorize o Rever a instalar aplicativos desta origem. Ao voltar, o instalador do Android será aberto.")
-                .setNegativeButton("Agora não", null)
-                .setPositiveButton("Abrir configurações") { _, _ ->
-                    startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:$packageName")))
-                }.show()
+            val ui = AppUi(this, darkMode())
+            ui.prompt("Permitir instalação", icon = R.drawable.ic_reader_alert, centered = true,
+                content = ui.label("Autorize o Rever a instalar aplicativos desta origem. Ao voltar, o instalador do Android será aberto.", 14f, ui.muted),
+                actions = listOf(AppUi.Action("Agora não"),
+                    AppUi.Action("Abrir configurações", primary = true) { dialog ->
+                        dialog.dismiss()
+                        startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:$packageName")))
+                    }))
             return
         }
         pendingInstallApk = null
@@ -2889,6 +2926,15 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun bookCover(ui: AppUi, book: Book): ImageView = ImageView(this).apply {
+        val artwork = File(book.folder, "thumbnail.png")
+        if (artwork.isFile) setImageBitmap(BitmapFactory.decodeFile(artwork.absolutePath))
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        background = ui.shape(ui.raised, 5)
+        clipToOutline = true
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
     private fun libraryBookCard(ui: AppUi, book: Book, progress: ReadingStats.BookProgress?,
                                 selected: Boolean, grid: Boolean): View {
         val percent = readPercent(book, progress)
@@ -2903,14 +2949,7 @@ class MainActivity : Activity() {
             }
             isSelected = selected
         }
-        val artwork = File(book.folder, "thumbnail.png")
-        val cover = ImageView(this).apply {
-            if (artwork.isFile) setImageBitmap(BitmapFactory.decodeFile(artwork.absolutePath))
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            background = ui.shape(ui.raised, 5)
-            clipToOutline = true
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
+        val cover = bookCover(ui, book)
         card.addView(cover, LinearLayout.LayoutParams(dp(if (grid) 69 else 45), dp(if (grid) 96 else 62))
             .apply { if (grid) bottomMargin = dp(8) else marginEnd = dp(10) })
         val description = ui.column()
@@ -3333,7 +3372,7 @@ class MainActivity : Activity() {
                     currentPage = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE &&
                         selection != null && !selection.box.isEmpty) selection.page else savedPage
                     restoringReaderPage = false
-                    readingStats.markPage(book.id, currentPage, book.pageCount)
+                    readingStats.markPage(book.id, currentPage, book.pageCount, mediaController?.isPlaying != true)
                     updatePageLabel()
                 }
             }
@@ -3971,6 +4010,7 @@ class MainActivity : Activity() {
                 showSettings()
             }
             screenMode == "categories" -> leaveCategories()
+            screenMode == "statistics_day" -> showStatistics()
             screenMode == "narration_settings" || screenMode == "data_settings" ||
             screenMode == "statistics" || screenMode == "developer_options" -> showSettings()
             screenMode == "settings" -> leaveSettings()

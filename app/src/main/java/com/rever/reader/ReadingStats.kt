@@ -9,6 +9,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.BitSet
+import kotlin.math.roundToLong
 
 /** Cumulative times are stored per device so repeated syncs never count them twice. */
 class ReadingStats(context: Context) {
@@ -54,12 +55,7 @@ class ReadingStats(context: Context) {
             legacy.keys().asSequence().filter { it < cutoff }.toList().forEach { legacy.remove(it) }
         }
         val date = day.toString()
-        return days.optJSONObject(date) ?: JSONObject().also { days.put(date, it) }
-    }
-
-    private fun recordProgress(day: JSONObject, entry: JSONObject) {
-        day.put("pages", bits(entry.optString("pages")).cardinality())
-        day.put("complete", entry.optBoolean("completed"))
+        return days.optJSONObject(date) ?: JSONObject().put("visited_pages", "").also { days.put(date, it) }
     }
 
     private fun start(entry: JSONObject, day: JSONObject) {
@@ -76,10 +72,9 @@ class ReadingStats(context: Context) {
         val entry = book(it, id)
         val day = activity(entry, LocalDate.now())
         start(entry, day)
-        recordProgress(day, entry)
     }
 
-    fun markPage(id: String, page: Int, total: Int) {
+    fun markPage(id: String, page: Int, total: Int, countForDailyReading: Boolean = true) {
         if (page !in 1..total) return
         update { data ->
             val entry = book(data, id)
@@ -87,9 +82,13 @@ class ReadingStats(context: Context) {
             val pages = bits(entry.optString("pages"))
             pages.set(page - 1)
             entry.put("pages", Base64.encodeToString(pages.toByteArray(), Base64.NO_WRAP))
+            if (countForDailyReading) {
+                val visited = bits(day.optString("visited_pages"))
+                visited.set(page - 1)
+                day.put("visited_pages", Base64.encodeToString(visited.toByteArray(), Base64.NO_WRAP))
+            }
             start(entry, day)
             if (pages.cardinality() >= total) complete(entry, day)
-            recordProgress(day, entry)
         }
     }
 
@@ -98,10 +97,10 @@ class ReadingStats(context: Context) {
         val day = activity(entry, LocalDate.now())
         start(entry, day)
         complete(entry, day)
-        recordProgress(day, entry)
     }
 
-    fun addDuration(id: String, key: String, millis: Long, endedAt: Instant = Instant.now()) {
+    fun addDuration(id: String, key: String, millis: Long, endedAt: Instant = Instant.now(),
+                    speed: Float = 1f) {
         if (millis <= 0 || (key != "reading_ms" && key != "narration_ms")) return
         update { data ->
             val entry = book(data, id)
@@ -123,8 +122,13 @@ class ReadingStats(context: Context) {
                 val date = cursor.atZone(zone).toLocalDate()
                 val boundary = minOf(endedAt, date.plusDays(1).atStartOfDay(zone).toInstant())
                 val day = activity(entry, date)
-                day.put(key, day.optLong(key) + (boundary.toEpochMilli() - cursor.toEpochMilli()))
-                if (!day.has("pages")) recordProgress(day, entry)
+                val elapsed = boundary.toEpochMilli() - cursor.toEpochMilli()
+                val previous = day.optLong(key)
+                if (key == "narration_ms") {
+                    val media = day.optLong("narration_media_ms", previous)
+                    day.put("narration_media_ms", media + (elapsed * speed.toDouble()).roundToLong())
+                }
+                day.put(key, previous + elapsed)
                 cursor = boundary
             }
         }
@@ -194,11 +198,11 @@ class ReadingStats(context: Context) {
             dates.forEachIndexed { index, date ->
                 val day = activityDays?.optJSONObject(date.toString())
                 val read = (legacyDays?.optLong(date.toString()) ?: 0L) + (day?.optLong("reading_ms") ?: 0L)
+                val narration = day?.optLong("narration_ms") ?: 0L
                 if (read > 0 || day != null) dayEntries[index].add(DailyBook(
-                    id, read, day?.optLong("narration_ms") ?: 0L,
-                    day?.takeIf { it.has("pages") }?.optInt("pages"),
-                    day?.optBoolean("complete") == true, day?.optBoolean("started") == true,
-                    day?.optBoolean("completed") == true
+                    id, read, narration, day?.optLong("narration_media_ms", narration) ?: 0L,
+                    day?.takeIf { it.has("visited_pages") }?.let { bits(it.optString("visited_pages")).cardinality() },
+                    day?.optBoolean("started") == true, day?.optBoolean("completed") == true
                 ))
             }
             if (entry.optBoolean("started")) started++
@@ -229,7 +233,18 @@ class ReadingStats(context: Context) {
     internal data class BookProgress(val pagesRead: Int, val completed: Boolean)
 
     data class DailyBook(val bookId: String, val readingMs: Long, val narrationMs: Long,
-        val pagesRead: Int?, val complete: Boolean, val startedThatDay: Boolean, val completedThatDay: Boolean)
+        val narrationMediaMs: Long, val pagesRead: Int?, val startedThatDay: Boolean, val completedThatDay: Boolean) {
+        fun progress(pageCount: Int, narrationTotalMs: Long): DailyProgress? {
+            val reading = pagesRead?.takeIf { pageCount > 0 }?.let { it.toDouble() / pageCount }
+            val narration = narrationTotalMs.takeIf { it > 0 && narrationMediaMs > 0 }
+                ?.let { narrationMediaMs.toDouble() / it }
+            val byNarration = narration != null && (reading == null || narration > reading)
+            val fraction = (if (byNarration) narration else reading) ?: return null
+            return DailyProgress((fraction.coerceIn(0.0, 1.0) * 100).roundToLong().toInt(), byNarration)
+        }
+    }
+
+    data class DailyProgress(val percent: Int, val byNarration: Boolean)
 
     data class ActivityDay(val date: LocalDate, val books: List<DailyBook>) {
         val readingMs: Long get() = books.sumOf { it.readingMs }

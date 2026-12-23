@@ -9,6 +9,7 @@ import android.util.Log
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -46,6 +47,7 @@ class PlaybackService : MediaSessionService() {
     private var token = 0
     private val readingStats by lazy { ReadingStats(this) }
     private var narrationStartedAt = 0L
+    private var narrationSpeed = 1f
     private val durationFlush = object : Runnable {
         override fun run() {
             flushNarrationTime()
@@ -56,9 +58,10 @@ class PlaybackService : MediaSessionService() {
     private fun flushNarrationTime() {
         val started = narrationStartedAt
         if (started == 0L) return
-        narrationStartedAt = if (player.isPlaying) SystemClock.elapsedRealtime() else 0L
+        val now = SystemClock.elapsedRealtime()
+        narrationStartedAt = if (player.isPlaying) now else 0L
         bookFolder?.name?.let {
-            readingStats.addDuration(it, "narration_ms", SystemClock.elapsedRealtime() - started)
+            readingStats.addDuration(it, "narration_ms", now - started, speed = narrationSpeed)
         }
     }
 
@@ -69,6 +72,11 @@ class PlaybackService : MediaSessionService() {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 flushNarrationTime()
                 narrationStartedAt = if (isPlaying) SystemClock.elapsedRealtime() else 0L
+                narrationSpeed = player.playbackParameters.speed
+            }
+            override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+                flushNarrationTime()
+                narrationSpeed = playbackParameters.speed
             }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 val current = mediaItem?.mediaId?.toIntOrNull() ?: return

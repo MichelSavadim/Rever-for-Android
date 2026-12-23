@@ -81,11 +81,17 @@ class DurationTimeline private constructor(
         private const val VERSION = 4
         private val word = Regex("[\\p{L}\\p{N}]+")
 
+        private fun read(file: File): JSONObject = try {
+            JSONObject(file.readText(Charsets.UTF_8))
+        } catch (_: Exception) { JSONObject() }
+
+        fun cachedTotalMs(folder: File): Long =
+            read(File(folder, "timing.json")).optLong("estimated_total_ms").coerceAtLeast(0)
+
         fun load(folder: File, paragraphs: List<Paragraph>, voice: String,
                  ignored: Set<String>, exceptions: AudioExceptions = AudioExceptions(folder)): DurationTimeline {
             val file = File(folder, "timing.json")
-            val saved = try { if (file.isFile) JSONObject(file.readText(Charsets.UTF_8)) else JSONObject() }
-                catch (_: Exception) { JSONObject() }
+            val saved = read(file)
             val compatible =
                 saved.optInt("paragraph_version") == ParagraphExtractor.VERSION &&
                 saved.optJSONArray("base_ms")?.length() == paragraphs.size
