@@ -1,3 +1,8 @@
+Rever para Android 1.2.1
+
+• Toque em um dia das Estatísticas para ver os PDFs, tempos de leitura e narração, progresso acumulado e obras iniciadas ou completas.
+• Ao voltar do leitor, a biblioteca recupera a posição da lista. Ao iniciar o app, abre no topo da última categoria.
+
 Rever para Android 1.2.0
 
 • Barra de ações da seleção e diálogos da biblioteca, do leitor e das configurações seguem o visual da versão 1.2.0.

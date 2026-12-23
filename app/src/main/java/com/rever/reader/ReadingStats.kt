@@ -5,7 +5,9 @@ import android.util.AtomicFile
 import android.util.Base64
 import org.json.JSONObject
 import java.io.File
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.util.BitSet
 
 /** Cumulative times are stored per device so repeated syncs never count them twice. */
@@ -43,24 +45,64 @@ class ReadingStats(context: Context) {
         BitSet.valueOf(Base64.decode(value, Base64.DEFAULT))
     } catch (_: Exception) { BitSet() }
 
-    @Synchronized fun markOpened(id: String) = update { book(it, id).put("started", true) }
+    private fun activity(entry: JSONObject, day: LocalDate): JSONObject {
+        val days = entry.optJSONObject("local_activity_days")
+            ?: JSONObject().also { entry.put("local_activity_days", it) }
+        val cutoff = LocalDate.now().minusDays(6).toString()
+        days.keys().asSequence().filter { it < cutoff }.toList().forEach { days.remove(it) }
+        entry.optJSONObject("local_reading_days")?.let { legacy ->
+            legacy.keys().asSequence().filter { it < cutoff }.toList().forEach { legacy.remove(it) }
+        }
+        val date = day.toString()
+        return days.optJSONObject(date) ?: JSONObject().also { days.put(date, it) }
+    }
 
-    @Synchronized fun markPage(id: String, page: Int, total: Int) = update { data ->
-        if (page !in 1..total) return@update
-        val entry = book(data, id)
-        val pages = bits(entry.optString("pages"))
-        pages.set(page - 1)
-        entry.put("pages", Base64.encodeToString(pages.toByteArray(), Base64.NO_WRAP))
+    private fun recordProgress(day: JSONObject, entry: JSONObject) {
+        day.put("pages", bits(entry.optString("pages")).cardinality())
+        day.put("complete", entry.optBoolean("completed"))
+    }
+
+    private fun start(entry: JSONObject, day: JSONObject) {
+        if (!entry.optBoolean("started")) day.put("started", true)
         entry.put("started", true)
-        if (pages.cardinality() >= total) entry.put("completed", true)
     }
 
-    @Synchronized fun markCompleted(id: String) = update {
-        book(it, id).put("completed", true).put("started", true)
+    private fun complete(entry: JSONObject, day: JSONObject) {
+        if (!entry.optBoolean("completed")) day.put("completed", true)
+        entry.put("completed", true)
     }
 
-    @Synchronized fun addDuration(id: String, key: String, millis: Long) {
-        if (millis <= 0 || key !in setOf("reading_ms", "narration_ms")) return
+    fun markOpened(id: String) = update {
+        val entry = book(it, id)
+        val day = activity(entry, LocalDate.now())
+        start(entry, day)
+        recordProgress(day, entry)
+    }
+
+    fun markPage(id: String, page: Int, total: Int) {
+        if (page !in 1..total) return
+        update { data ->
+            val entry = book(data, id)
+            val day = activity(entry, LocalDate.now())
+            val pages = bits(entry.optString("pages"))
+            pages.set(page - 1)
+            entry.put("pages", Base64.encodeToString(pages.toByteArray(), Base64.NO_WRAP))
+            start(entry, day)
+            if (pages.cardinality() >= total) complete(entry, day)
+            recordProgress(day, entry)
+        }
+    }
+
+    fun markCompleted(id: String) = update {
+        val entry = book(it, id)
+        val day = activity(entry, LocalDate.now())
+        start(entry, day)
+        complete(entry, day)
+        recordProgress(day, entry)
+    }
+
+    fun addDuration(id: String, key: String, millis: Long, endedAt: Instant = Instant.now()) {
+        if (millis <= 0 || (key != "reading_ms" && key != "narration_ms")) return
         update { data ->
             val entry = book(data, id)
             val devices = entry.optJSONObject("devices") ?: JSONObject().also { entry.put("devices", it) }
@@ -74,15 +116,16 @@ class ReadingStats(context: Context) {
             }
             val android = devices.optJSONObject("android") ?: JSONObject().also { devices.put("android", it) }
             android.put(key, android.optLong(key) + millis)
-            if (key == "reading_ms") {
-                val today = LocalDate.now()
-                val days = entry.optJSONObject("local_reading_days") ?: JSONObject().also {
-                    entry.put("local_reading_days", it)
-                }
-                val date = today.toString()
-                days.put(date, days.optLong(date) + millis)
-                val oldest = today.minusDays(6).toString()
-                days.keys().asSequence().filter { it < oldest }.toList().forEach { days.remove(it) }
+            val zone = ZoneId.systemDefault()
+            val oldest = LocalDate.now(zone).minusDays(6).atStartOfDay(zone).toInstant()
+            var cursor = maxOf(endedAt.minusMillis(millis), oldest)
+            while (cursor < endedAt) {
+                val date = cursor.atZone(zone).toLocalDate()
+                val boundary = minOf(endedAt, date.plusDays(1).atStartOfDay(zone).toInstant())
+                val day = activity(entry, date)
+                day.put(key, day.optLong(key) + (boundary.toEpochMilli() - cursor.toEpochMilli()))
+                if (!day.has("pages")) recordProgress(day, entry)
+                cursor = boundary
             }
         }
     }
@@ -126,6 +169,11 @@ class ReadingStats(context: Context) {
         }
         for (id in books.keys()) books.optJSONObject(id)?.let { mergeBook(it, JSONObject()) }
         write(data)
+        // Daily activity stays on this device.
+        for (id in books.keys()) books.optJSONObject(id)?.apply {
+            remove("local_reading_days")
+            remove("local_activity_days")
+        }
         data
     }
 
@@ -137,12 +185,21 @@ class ReadingStats(context: Context) {
         var readingMs = 0L
         var narrationMs = 0L
         val today = LocalDate.now()
-        val dates = (6L downTo 0L).map { today.minusDays(it).toString() }
-        val dailyReading = LongArray(dates.size)
+        val dates = (6L downTo 0L).map(today::minusDays)
+        val dayEntries = dates.map { mutableListOf<DailyBook>() }
         for (id in existingIds) {
             val entry = books.optJSONObject(id) ?: continue
-            entry.optJSONObject("local_reading_days")?.let { days ->
-                dates.forEachIndexed { index, date -> dailyReading[index] += days.optLong(date) }
+            val legacyDays = entry.optJSONObject("local_reading_days")
+            val activityDays = entry.optJSONObject("local_activity_days")
+            dates.forEachIndexed { index, date ->
+                val day = activityDays?.optJSONObject(date.toString())
+                val read = (legacyDays?.optLong(date.toString()) ?: 0L) + (day?.optLong("reading_ms") ?: 0L)
+                if (read > 0 || day != null) dayEntries[index].add(DailyBook(
+                    id, read, day?.optLong("narration_ms") ?: 0L,
+                    day?.takeIf { it.has("pages") }?.optInt("pages"),
+                    day?.optBoolean("complete") == true, day?.optBoolean("started") == true,
+                    day?.optBoolean("completed") == true
+                ))
             }
             if (entry.optBoolean("started")) started++
             if (entry.optBoolean("completed")) completed++
@@ -156,7 +213,8 @@ class ReadingStats(context: Context) {
                 narrationMs += values.optLong("narration_ms")
             }
         }
-        Snapshot(readingMs, narrationMs, started, completed, pages, dailyReading.toList())
+        Snapshot(readingMs, narrationMs, started, completed, pages,
+            dates.mapIndexed { index, date -> ActivityDay(date, dayEntries[index]) })
     }
 
     internal fun libraryProgress(): Map<String, BookProgress> = synchronized(fileLock) {
@@ -170,6 +228,15 @@ class ReadingStats(context: Context) {
 
     internal data class BookProgress(val pagesRead: Int, val completed: Boolean)
 
+    data class DailyBook(val bookId: String, val readingMs: Long, val narrationMs: Long,
+        val pagesRead: Int?, val complete: Boolean, val startedThatDay: Boolean, val completedThatDay: Boolean)
+
+    data class ActivityDay(val date: LocalDate, val books: List<DailyBook>) {
+        val readingMs: Long get() = books.sumOf { it.readingMs }
+        val narrationMs: Long get() = books.sumOf { it.narrationMs }
+        val totalMs: Long get() = readingMs + narrationMs
+    }
+
     data class Snapshot(val readingMs: Long, val narrationMs: Long,
-        val started: Int, val completed: Int, val pagesRead: Int, val dailyReadingMs: List<Long>)
+        val started: Int, val completed: Int, val pagesRead: Int, val activityDays: List<ActivityDay>)
 }

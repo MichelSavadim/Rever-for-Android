@@ -159,10 +159,11 @@ class MainActivity : Activity() {
     private val statsHandler = Handler(Looper.getMainLooper())
     private var readingTickAt = 0L
     private var pendingReadingMs = 0L
+    private var pendingReadingEndedAt = Instant.EPOCH
     private var inForeground = false
     private fun flushReadingTime() {
         if (pendingReadingMs > 0) activeBook?.let {
-            readingStats.addDuration(it.id, "reading_ms", pendingReadingMs)
+            readingStats.addDuration(it.id, "reading_ms", pendingReadingMs, pendingReadingEndedAt)
         }
         pendingReadingMs = 0L
     }
@@ -174,6 +175,7 @@ class MainActivity : Activity() {
                 (getSystemService(POWER_SERVICE) as PowerManager).isInteractive
             if (reading && readingTickAt > 0L) {
                 pendingReadingMs += (now - readingTickAt).coerceAtMost(2_000)
+                pendingReadingEndedAt = Instant.now()
                 if (pendingReadingMs >= 15_000) flushReadingTime()
             } else flushReadingTime()
             readingTickAt = if (reading) now else 0L
@@ -209,6 +211,9 @@ class MainActivity : Activity() {
     private var settingsReturn = "library"
     private var librarySearchOpen = false
     private var libraryQuery = ""
+    private var libraryScroll: ScrollView? = null
+    private var pendingLibraryOffset: Int? = null
+    private var readerLibraryOffset: Int? = null
     private var librarySelection: Book? = null
     private val librarySelections = linkedSetOf<String>()
     private val categoryStore: CategoryStore by lazy { CategoryStore(filesDir, library) }
@@ -392,7 +397,7 @@ class MainActivity : Activity() {
         if (location.selectedUri() != null) io.execute {
             try {
                 location.sync()
-                runOnUiThread { if (screenMode == "library") showLibrary() }
+                runOnUiThread { if (screenMode == "library") showLibrary(keepScroll = true) }
             } catch (error: Exception) {
                 runOnUiThread { Toast.makeText(this,
                     "Pasta de armazenamento indisponível: ${error.message}", Toast.LENGTH_LONG).show() }
@@ -1206,15 +1211,22 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showLibrary() {
+    private fun showLibrary(keepScroll: Boolean = false) {
+        val returningFromReader = screenMode == "reader"
+        val scrollOffset = if (returningFromReader) readerLibraryOffset else if (keepScroll)
+            pendingLibraryOffset ?: libraryScroll?.scrollY else null
+        readerLibraryOffset = null
+        pendingLibraryOffset = scrollOffset
         flushReadingTime()
         readingTickAt = 0L
         bookLoadToken++
         restoringReaderPage = false
         closePanel()
-        if (screenMode == "reader") {
-            librarySearchOpen = false
-            libraryQuery = ""
+        if (returningFromReader) {
+            if (scrollOffset == null) {
+                librarySearchOpen = false
+                libraryQuery = ""
+            }
             librarySelection = null
             librarySelections.clear()
         }
@@ -1383,10 +1395,12 @@ class MainActivity : Activity() {
         val actions = ui.card().apply { visibility = View.GONE }
         ui.append(screen, actions, gap = 0)
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        screen.addView(ScrollView(this).apply {
+        val scroll = ScrollView(this).apply {
             isFillViewport = true
             addView(list)
-        }, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        libraryScroll = scroll
+        screen.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         screen.addView(ui.line())
         screen.addView(ui.button("Adicionar PDF", R.drawable.ic_reader_add) {
             hideReaderKeyboard(searchField)
@@ -1513,6 +1527,16 @@ class MainActivity : Activity() {
         refresh(libraryQuery.trim())
         setContentView(screen)
         screen.requestFocus()
+        if (scrollOffset != null) scroll.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(view: View, left: Int, top: Int, right: Int, bottom: Int,
+                                        oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int) {
+                view.removeOnLayoutChangeListener(this)
+                if (libraryScroll === scroll && screenMode == "library") {
+                    scroll.scrollTo(0, scrollOffset)
+                    pendingLibraryOffset = null
+                }
+            }
+        })
     }
 
     private fun showSettings() {
@@ -1756,25 +1780,31 @@ class MainActivity : Activity() {
             cell(numbers.format(exports), "Narração local", R.drawable.ic_reader_voice, true))
         pair(cell(numbers.format(books.sumOf { it.pageCount }), "Páginas", R.drawable.ic_reader_page, true),
             cell(numbers.format(history.pagesRead), "Páginas lidas", R.drawable.ic_app_check, true))
+        val booksById = books.associateBy { it.id }
         ui.append(content, ui.card().apply {
-            addView(ui.heading("Atividade de leitura"))
-            val total = history.dailyReadingMs.sum()
-            addView(ui.label(if (total > 0) "Últimos 7 dias neste aparelho · ${durationLabel(total)} lidos"
-                else "A atividade diária será registrada a partir desta revisão.", 13f, ui.muted))
-            val peak = history.dailyReadingMs.maxOrNull()?.coerceAtLeast(1L) ?: 1L
+            addView(ui.heading("Atividade dos últimos 7 dias"))
+            val total = history.activityDays.sumOf { it.totalMs }
+            addView(ui.label(if (total > 0) "Neste aparelho · ${durationLabel(total)} de leitura e narração"
+                else "Neste aparelho", 13f, ui.muted))
+            val peak = (history.activityDays.maxOfOrNull { it.totalMs } ?: 0L).coerceAtLeast(1L)
             ui.append(this, LinearLayout(this@MainActivity).apply {
-                history.dailyReadingMs.forEachIndexed { index, millis ->
-                    val day = java.time.LocalDate.now().minusDays((6 - index).toLong())
-                    val label = day.format(DateTimeFormatter.ofPattern("dd/MM"))
+                for (day in history.activityDays) {
+                    val label = day.date.format(DateTimeFormatter.ofPattern("dd/MM"))
                     addView(ui.column().apply {
-                        gravity = Gravity.CENTER_HORIZONTAL
-                        contentDescription = "$label · ${durationLabel(millis)}"
+                        gravity = Gravity.CENTER
+                        minimumHeight = dp(58)
+                        background = ui.touch()
+                        contentDescription = "$label · ${day.books.size} obras · ${durationLabel(day.totalMs)}"
+                        isFocusable = true
+                        setOnClickListener { showActivityDay(ui, day, booksById) }
                         addView(FrameLayout(this@MainActivity).apply {
                             background = ui.shape(ui.raised, 6)
-                            if (millis > 0) addView(View(this@MainActivity).apply {
-                                background = ui.shape(ui.accent, 6)
-                            }, FrameLayout.LayoutParams(-1, dp((millis.toDouble() / peak * 33).toInt().coerceAtLeast(3)),
-                                Gravity.BOTTOM))
+                            if (day.books.isNotEmpty()) {
+                                val height = (day.totalMs.toDouble() / peak * 33).toInt().coerceAtLeast(3)
+                                addView(View(this@MainActivity).apply {
+                                    background = ui.shape(ui.accent, 6)
+                                }, FrameLayout.LayoutParams(-1, dp(height), Gravity.BOTTOM))
+                            }
                         }, LinearLayout.LayoutParams(dp(13), dp(33)))
                         addView(ui.label(label, 10f, ui.muted))
                     }, LinearLayout.LayoutParams(0, -2, 1f))
@@ -1782,6 +1812,46 @@ class MainActivity : Activity() {
             })
         }, gap = 17)
         setContentView(screen)
+    }
+
+    private fun showActivityDay(ui: AppUi, day: ReadingStats.ActivityDay, booksById: Map<String, Book>) {
+        val date = day.date.format(DateTimeFormatter.ofPattern("dd 'de' MMMM", Locale.forLanguageTag("pt-BR")))
+        val body = ui.column()
+        fun times(reading: Long, narration: Long) =
+            "Leitura: ${durationLabel(reading)} · Narração: ${durationLabel(narration)}"
+        if (day.books.isEmpty()) {
+            body.addView(ui.label("Nenhuma atividade registrada neste dia.", 14f, ui.muted))
+        } else {
+            body.addView(ui.label(times(day.readingMs, day.narrationMs), 14f, ui.ink, bold = true))
+        }
+        val entries = day.books.sortedByDescending { it.readingMs + it.narrationMs }
+        for (entry in entries) {
+            val book = booksById[entry.bookId] ?: continue
+            ui.append(body, ui.card().apply {
+                addView(ui.heading(book.title, R.drawable.ic_reader_page))
+                val timeLabel = if (entry.pagesRead == null)
+                    "Leitura: ${durationLabel(entry.readingMs)} · Narração: sem registro"
+                    else times(entry.readingMs, entry.narrationMs)
+                ui.append(this, ui.label(timeLabel, 13f, ui.muted), gap = 6)
+                val progress = entry.pagesRead?.let { readPercent(book, ReadingStats.BookProgress(it, entry.complete)) }
+                val detail = progress?.let { "Progresso acumulado no dia: $it%" }
+                    ?: "Progresso acumulado indisponível neste registro."
+                ui.append(this, ui.label(detail, 13f, ui.accentInk), gap = 4)
+                if (entry.startedThatDay || entry.completedThatDay) {
+                    val tags = LinearLayout(this@MainActivity)
+                    fun tag(label: String) {
+                        tags.addView(ui.label(label, 12f, ui.accentInk, bold = true).apply {
+                            background = ui.shape(ui.raised, 12)
+                            setPadding(dp(8), dp(4), dp(8), dp(4))
+                        }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(5) })
+                    }
+                    if (entry.startedThatDay) tag("Iniciado")
+                    if (entry.completedThatDay) tag("Completo")
+                    ui.append(this, tags, gap = 6)
+                }
+            })
+        }
+        ui.prompt("Atividade do dia", date, content = body)
     }
 
     private fun formatBytes(bytes: Long): String {
@@ -2316,7 +2386,7 @@ class MainActivity : Activity() {
                     result.deletedLocally.forEach { readingStats.removeBook(it) }
                     if (activeBook?.id in result.deletedLocally) showLibrary()
                     else if ((result.downloaded > 0 || result.deletedLocally.isNotEmpty()) &&
-                        screenMode == "library") showLibrary()
+                        screenMode == "library") showLibrary(keepScroll = true)
                     val openBook = activeBook
                     if (screenMode == "reader" && openBook != null &&
                         openBook.id in result.updatedLocally && mediaController?.isPlaying != true) {
@@ -3243,6 +3313,11 @@ class MainActivity : Activity() {
             title.text = book.title
             currentPage = savedPage
             getPreferences(MODE_PRIVATE).edit().putString("last_book_id", book.id).apply()
+            if (screenMode == "library") {
+                readerLibraryOffset = pendingLibraryOffset ?: libraryScroll?.scrollY
+                pendingLibraryOffset = null
+                libraryScroll = null
+            }
             screenMode = "reader"
             CrashReporter.markScreen(this, "reader", book.id, savedPage)
             setContentView(root)
