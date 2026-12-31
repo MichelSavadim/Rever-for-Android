@@ -253,7 +253,6 @@ class MainActivity : Activity() {
     private var searchActive = false
     private var currentPage = 1
     private var panel: View? = null
-    private var latestExport: File? = null
     private var pendingExportSave: File? = null
     private var exporting = false
     private val library: File by lazy { File(filesDir, "library").apply { mkdirs() } }
@@ -1072,7 +1071,7 @@ class MainActivity : Activity() {
         addDrawerHeading(tools, "Ferramentas de áudio")
         addDrawerAction(tools, "Gerar áudio completo", R.drawable.ic_reader_play) {
             closePanel()
-            startExport(book, 1, book.pageCount)
+            showFullAudioOptions(book)
         }
         addDrawerAction(tools, "Gerar por páginas selecionadas", R.drawable.ic_reader_page) { showExportDialog() }
         addDrawerAction(tools, "Exceção", R.drawable.ic_reader_alert) { closePanel(); addAudioException() }
@@ -1961,7 +1960,9 @@ class MainActivity : Activity() {
         ui.append(content, backupCard, gap = 13)
 
         val usage = ui.card()
-        usage.addView(ui.heading("Uso de armazenamento", R.drawable.ic_app_storage))
+        usage.addView(ui.settingsRow("Uso de armazenamento", "Ver espaço ocupado por PDF", R.drawable.ic_app_storage) {
+            showStorageUsage()
+        })
         val bar = LinearLayout(this).apply {
             background = ui.shape(ui.raised, 12)
             clipToOutline = true
@@ -2020,6 +2021,59 @@ class MainActivity : Activity() {
 
     private fun copyText(label: String, value: String) {
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(label, value))
+    }
+
+    private data class BookStorage(
+        val book: Book, val pdf: Long, val offline: Long, val exports: Long, val other: Long, val copy: Long
+    ) {
+        val total: Long get() = pdf + offline + exports + other + copy
+    }
+
+    private fun showStorageUsage() {
+        screenMode = "storage_usage"
+        val ui = AppUi(this, darkMode())
+        val (screen, content) = preferencesScreen(ui, "Uso de armazenamento", ::showDataSettings)
+        val summary = ui.label("Calculando espaço ocupado…", 14f, ui.muted)
+        ui.append(content, summary)
+        setContentView(screen)
+        io.execute {
+            val books = loadBooks()
+            val copies = runCatching { location.libraryCopyBytes() }
+            val sizes = books.map { book ->
+                val pdf = book.pdf.length()
+                val offline = directorySize(File(book.folder, "audio"))
+                val exports = directorySize(File(book.folder, "exports"))
+                val other = (directorySize(book.folder) - pdf - offline - exports).coerceAtLeast(0)
+                BookStorage(book, pdf, offline, exports, other, copies.getOrNull()?.get(book.folder.name) ?: 0)
+            }.sortedByDescending { it.total }
+            runOnUiThread {
+                if (!screen.isAttachedToWindow) return@runOnUiThread
+                summary.text = if (sizes.isEmpty()) "Sua biblioteca está vazia."
+                    else "${sizes.size} PDFs · ${formatBytes(sizes.sumOf { it.total })} no total"
+                if (copies.isFailure) ui.append(content, ui.label(
+                    "A cópia na pasta selecionada está indisponível. Os valores mostram os arquivos locais.",
+                    13f, ui.muted), gap = 6)
+                for (item in sizes) {
+                    val detail = listOf(
+                        "PDF" to item.pdf, "Narração offline" to item.offline, "MP3 exportados" to item.exports,
+                        "Outros arquivos" to item.other, "Cópia na pasta selecionada" to item.copy
+                    ).filter { it.second > 0 }.joinToString("\n") { (label, bytes) -> "$label · ${formatBytes(bytes)}" }
+                    val card = ui.card()
+                    card.addView(LinearLayout(this).apply {
+                        gravity = Gravity.CENTER_VERTICAL
+                        addView(bookCover(ui, item.book), LinearLayout.LayoutParams(dp(48), dp(64)).apply {
+                            marginEnd = dp(12)
+                        })
+                        addView(ui.column().apply {
+                            addView(ui.label(item.book.title, 16f, bold = true))
+                            ui.append(this, ui.label(formatBytes(item.total), 16f, ui.accentInk, bold = true), gap = 3)
+                            if (detail.isNotEmpty()) ui.append(this, ui.label(detail, 13f, ui.muted), gap = 5)
+                        }, LinearLayout.LayoutParams(0, -2, 1f))
+                    })
+                    ui.append(content, card, gap = 10)
+                }
+            }
+        }
     }
 
     private fun directorySize(file: File): Long = if (file.isFile) file.length()
@@ -3337,8 +3391,6 @@ class MainActivity : Activity() {
             searchActive = false
             if (searchRow.visibility == View.VISIBLE) setReaderSearchVisible(false)
             loadOutline(book, loadToken)
-            latestExport = File(book.folder, "exports").listFiles { file -> file.extension == "mp3" }
-                ?.maxByOrNull { it.lastModified() }
             selectedParagraph = savedParagraph?.let { reference ->
                 val bounds = reference.optJSONArray("bbox")
                 val box = if (bounds?.length() == 4) RectF(
@@ -3695,6 +3747,27 @@ class MainActivity : Activity() {
         ui.prompt("Lista de exceções", activeBook?.title.orEmpty(), content = list)
     }
 
+    private enum class AudioOutput { MP3, OFFLINE }
+
+    private fun showFullAudioOptions(book: Book) {
+        if (exporting) return
+        val ui = AppUi(this, darkMode())
+        val options = ui.column()
+        lateinit var dialog: android.app.Dialog
+        ui.append(options, ui.option("Exportar MP3 completo", R.drawable.ic_app_download,
+            "Gera um arquivo único que você pode salvar ou compartilhar.") {
+            dialog.dismiss()
+            generateAudio(book, 1, book.pageCount, AudioOutput.MP3)
+        })
+        ui.append(options, ui.option("Salvar narração offline", R.drawable.ic_reader_voice,
+            "Guarda os parágrafos da voz selecionada para ouvir no Rever sem internet.") {
+            dialog.dismiss()
+            generateAudio(book, 1, book.pageCount, AudioOutput.OFFLINE)
+        })
+        dialog = ui.prompt("Gerar áudio completo", book.title, content = options,
+            actions = listOf(AppUi.Action("Cancelar")))
+    }
+
     private fun showExportDialog() {
         val book = activeBook ?: return
         if (exporting) return
@@ -3736,14 +3809,15 @@ class MainActivity : Activity() {
                 val last = end.text.toString().toIntOrNull()
                 if (first != null && last != null && first in 1..book.pageCount && last in first..book.pageCount) {
                     dialog.dismiss()
-                    startExport(book, first, last)
+                    generateAudio(book, first, last, AudioOutput.MP3)
                 } else {
                     Toast.makeText(this, "Escolha um intervalo válido.", Toast.LENGTH_SHORT).show()
                 }
             }))
     }
 
-    private fun startExport(book: Book, first: Int, last: Int) {
+    private fun generateAudio(book: Book, first: Int, last: Int, mode: AudioOutput) {
+        if (exporting) return
         val voice = currentVoice()
         val entries = paragraphs.filter {
             it.page in first..last && NarrationFiles.automaticSpeech(it, ignoredTexts, audioExceptions)
@@ -3757,96 +3831,133 @@ class MainActivity : Activity() {
         val deleteCreated = AtomicBoolean(false)
         val started = SystemClock.elapsedRealtime()
         var completed = 0
-        val status = TextView(this).apply {
-            textSize = 15f
-            setPadding(dp(20), dp(12), dp(20), dp(12))
+        val ui = AppUi(this, darkMode())
+        val content = ui.card()
+        val status = ui.label("", 16f, bold = true)
+        val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = entries.size
+            progressTintList = ColorStateList.valueOf(ui.accent)
+            progressBackgroundTintList = ColorStateList.valueOf(ui.outline)
         }
-        val progressDialog = AlertDialog.Builder(this)
-            .setTitle("Gerando MP3")
-            .setView(status)
-            .setNegativeButton("Cancelar geração", null)
-            .setCancelable(false)
-            .create()
-        progressDialog.setOnShowListener {
-            progressDialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
-                AlertDialog.Builder(this)
-                    .setTitle("Cancelar geração?")
-                    .setMessage("Os áudios criados antes desta tentativa serão preservados.")
-                    .setPositiveButton("Cancelar e apagar trechos novos") { _, _ ->
-                        deleteCreated.set(true); cancelled.set(true)
-                    }
-                    .setNeutralButton("Cancelar e preservar trechos novos") { _, _ ->
-                        cancelled.set(true)
-                    }
-                    .setNegativeButton("Continuar", null)
-                    .show()
+        val timing = ui.label("", 14f, ui.muted)
+        content.addView(status)
+        ui.append(content, progress, 9)
+        ui.append(content, timing)
+        fun cancelGeneration() {
+            if (cancelled.get()) return
+            if (mode == AudioOutput.MP3) {
+                ui.confirm("Cancelar geração?", "O MP3 em andamento será descartado.",
+                    "Cancelar geração", R.drawable.ic_app_trash) { cancelled.set(true) }
+            } else {
+                val options = ui.column()
+                lateinit var confirmation: android.app.Dialog
+                options.addView(ui.option("Apagar trechos novos", R.drawable.ic_app_trash,
+                    "Preserva as narrações de tentativas anteriores.") {
+                    deleteCreated.set(true)
+                    cancelled.set(true)
+                    confirmation.dismiss()
+                })
+                ui.append(options, ui.option("Preservar trechos novos", R.drawable.ic_reader_voice,
+                    "Mantém o áudio já guardado nesta tentativa.") {
+                    cancelled.set(true)
+                    confirmation.dismiss()
+                })
+                confirmation = ui.prompt("Cancelar geração?", content = options,
+                    actions = listOf(AppUi.Action("Continuar geração")))
             }
         }
+        val title = if (mode == AudioOutput.MP3) "Gerando MP3" else "Salvando narração offline"
+        val progressDialog = ui.prompt(title, book.title, icon = R.drawable.ic_reader_voice, content = content,
+            actions = listOf(AppUi.Action("Cancelar geração") { cancelGeneration() }))
+        progressDialog.setCancelable(false)
+        progressDialog.setCanceledOnTouchOutside(false)
         val ticker = object : Runnable {
             override fun run() {
-                if (!exporting || activeBook?.id != book.id) return
+                if (!progressDialog.isShowing) return
                 val elapsed = SystemClock.elapsedRealtime() - started
                 val eta = if (completed > 0) elapsed * (entries.size - completed) / completed else 0L
-                status.text = "${completed}/${entries.size} parágrafos\nTempo decorrido: ${clock(elapsed)}\n" +
-                    "Tempo estimado de conclusão: ${if (completed > 0) clock(eta) else "calculando…"}"
+                status.text = when {
+                    cancelled.get() -> "Cancelando…"
+                    mode == AudioOutput.MP3 && completed == entries.size -> "Finalizando arquivo MP3…"
+                    else -> "$completed de ${entries.size} parágrafos"
+                }
+                progress.progress = completed
+                timing.text = "Tempo decorrido · ${clock(elapsed)}\n" +
+                    "Tempo restante · ${if (completed > 0) clock(eta) else "Calculando…"}"
                 status.postDelayed(this, 1000)
             }
         }
-        progressDialog.show()
+        progressDialog.setOnDismissListener { status.removeCallbacks(ticker) }
         ticker.run()
         io.execute {
             val created = mutableListOf<File>()
+            var staging: File? = null
             try {
+                if (mode == AudioOutput.MP3) {
+                    staging = java.nio.file.Files.createTempDirectory(cacheDir.toPath(), "mp3-export-").toFile()
+                }
                 val paths = entries.mapIndexed { index, paragraph ->
                     if (cancelled.get()) throw ExportCancelled()
-                    val target = NarrationFiles.permanent(book.folder, voice, paragraph)
-                    if (!target.isFile || target.length() == 0L) {
-                        target.parentFile?.mkdirs()
+                    val offline = NarrationFiles.permanent(book.folder, voice, paragraph)
+                    val target = if (offline.isFile && offline.length() > 0) offline else {
+                        val missing = if (staging == null) offline else File(staging, "$index.mp3")
                         val reusable = NarrationFiles.temporary(book.folder, voice, paragraph)
-                        if (reusable.isFile && reusable.length() > 0) {
-                            val partial = File(target.parentFile, target.name + ".part")
-                            try {
-                                reusable.copyTo(partial, overwrite = true)
-                                check(partial.renameTo(target)) { "Não foi possível guardar um trecho MP3." }
-                            } finally { partial.delete() }
-                        } else {
-                            NarrationEngine.generate(this, paragraph, target, voice)
-                        }
-                        created.add(target)
+                        generateAudioPart(book, paragraph, voice, reusable, missing)
+                        if (mode == AudioOutput.OFFLINE) created.add(missing)
+                        missing
                     }
                     runOnUiThread { completed = index + 1 }
                     target
                 }
                 if (cancelled.get()) throw ExportCancelled()
-                val label = if (first == 1 && last == book.pageCount) "completo"
-                    else "paginas-$first-$last"
-                val output = File(book.folder, "exports/$label-$voice.mp3")
-                Mp3Joiner.join(paths, output) { cancelled.get() }
+                val output = if (mode == AudioOutput.MP3) {
+                    val label = if (first == 1 && last == book.pageCount) "completo" else "paginas-$first-$last"
+                    File(book.folder, "exports/$label-$voice.mp3").also { file ->
+                        Mp3Joiner.join(paths, file) { cancelled.get() }
+                    }
+                } else null
                 runOnUiThread {
-                    latestExport = output
-                    Toast.makeText(this, "MP3 concluído: ${output.name}", Toast.LENGTH_LONG).show()
+                    progressDialog.dismiss()
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (output != null) {
+                        ui.prompt("MP3 gerado", output.name, icon = R.drawable.ic_app_download,
+                            actions = listOf(AppUi.Action("Fechar"), AppUi.Action("Salvar MP3", primary = true) {
+                                it.dismiss()
+                                saveFile(output)
+                            }))
+                    } else {
+                        Toast.makeText(this, "Narração offline salva para a voz selecionada.", Toast.LENGTH_LONG).show()
+                    }
                 }
             } catch (_: ExportCancelled) {
                 if (deleteCreated.get()) created.forEach { it.delete() }
                 runOnUiThread { Toast.makeText(this, "Geração cancelada.", Toast.LENGTH_LONG).show() }
             } catch (error: Exception) {
-                runOnUiThread { reportNarrationError(error) }
+                runOnUiThread {
+                    progressDialog.dismiss()
+                    if (!isFinishing && !isDestroyed) ui.prompt("Falha na geração de áudio",
+                        error.message ?: "Não foi possível gerar o áudio.", icon = R.drawable.ic_reader_alert)
+                }
             } finally {
+                staging?.deleteRecursively()
                 queueStorageSync()
                 runOnUiThread { exporting = false; progressDialog.dismiss() }
             }
         }
     }
 
-    private fun saveLatestExport() {
-        val source = latestExport?.takeIf { it.isFile } ?: return
-        closePanel()
-        pendingExportSave = source
-        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "audio/mpeg"
-            putExtra(Intent.EXTRA_TITLE, source.name)
-        }, saveExportRequest)
+    private fun generateAudioPart(book: Book, paragraph: Paragraph, voice: String, reusable: File, output: File) {
+        output.parentFile?.mkdirs()
+        if (reusable.isFile && reusable.length() > 0) {
+            val partial = File(output.parentFile, output.name + ".part")
+            try {
+                if (runCatching { reusable.copyTo(partial, overwrite = true) }.isSuccess &&
+                    partial.length() > 0 && partial.renameTo(output)) return
+            } finally {
+                partial.delete()
+            }
+        }
+        NarrationEngine.generate(this, paragraph, output, voice, book.folder)
     }
 
     private fun reportNarrationError(error: Exception) {
@@ -3857,15 +3968,26 @@ class MainActivity : Activity() {
     }
 
     private fun showBookFiles(book: Book) {
-        val files = book.folder.walkTopDown().filter { it.isFile && !it.name.endsWith(".tmp") }
+        val files = book.folder.walkTopDown()
+            .onEnter { it != File(book.folder, "temp_audio") }
+            .filter { it.isFile && it.extension !in setOf("tmp", "part", "incoming") }
             .sortedBy { it.relativeTo(book.folder).path }.toList()
         val ui = AppUi(this, darkMode())
         val list = ui.column()
         if (files.isEmpty()) list.addView(ui.label("Nenhum arquivo disponível.", 14f, ui.muted))
         lateinit var dialog: android.app.Dialog
+        for ((folder, label) in listOf("audio" to "narração offline", "exports" to "MP3 exportados")) {
+            val audio = files.filter { audioFolder(book, it) == folder }
+            if (audio.isNotEmpty()) ui.append(list, ui.option("Apagar $label", R.drawable.ic_app_trash,
+                "${audio.size} arquivos · ${formatBytes(audio.sumOf { it.length() })}") {
+                confirmDeleteAudio(book, audio, dialog)
+            }, gap = 4)
+        }
         for (file in files) {
             val name = file.relativeTo(book.folder).invariantSeparatorsPath
-            ui.append(list, ui.option(name, R.drawable.ic_reader_page) {
+            val folder = audioFolder(book, file)
+            val icon = if (folder == null) R.drawable.ic_reader_page else R.drawable.ic_reader_voice
+            ui.append(list, ui.option(name, icon, formatBytes(file.length())) {
                 dialog.dismiss()
                 val choices = ui.column()
                 lateinit var options: android.app.Dialog
@@ -3879,11 +4001,45 @@ class MainActivity : Activity() {
                     options.dismiss()
                     shareFile(file)
                 }, gap = 4)
+                if (folder != null) ui.append(choices, ui.option("Apagar áudio", R.drawable.ic_app_trash) {
+                    confirmDeleteAudio(book, listOf(file), options)
+                }, gap = 4)
                 options = ui.prompt("Ações do arquivo", file.name, content = choices,
                     actions = listOf(AppUi.Action("Cancelar")))
             }, gap = 4)
         }
         dialog = ui.prompt("Pasta interna", book.title, content = list)
+    }
+
+    private fun audioFolder(book: Book, file: File): String? =
+        file.relativeTo(book.folder).invariantSeparatorsPath.substringBefore('/')
+            .takeIf { it in setOf("audio", "exports") && file.extension.equals("mp3", true) }
+
+    private fun confirmDeleteAudio(book: Book, files: List<File>, source: android.app.Dialog) {
+        if (exporting) {
+            Toast.makeText(this, "Aguarde ou cancele a geração atual.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val ui = AppUi(this, darkMode())
+        ui.confirm("Apagar áudio?", "Serão apagados ${files.size} arquivos de áudio de “${book.title}”.",
+            "Apagar", R.drawable.ic_app_trash) {
+            source.dismiss()
+            if (activeBook?.id == book.id && files.any { audioFolder(book, it) == "audio" }) {
+                mediaController?.pause()
+                mediaController?.clearMediaItems()
+                startService(Intent(this, PlaybackService::class.java).apply { action = PlaybackService.ACTION_CLEAR })
+            }
+            io.execute {
+                val failed = files.count { it.exists() && !it.delete() }
+                queueStorageSync()
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    Toast.makeText(this, if (failed == 0) "Áudio apagado." else "Não foi possível apagar $failed arquivos.",
+                        Toast.LENGTH_LONG).show()
+                    showBookFiles(book)
+                }
+            }
+        }
     }
 
     private fun saveFile(source: File) {
@@ -3949,7 +4105,6 @@ class MainActivity : Activity() {
                                 if (getPreferences(MODE_PRIVATE).getString("last_book_id", null) == book.id) {
                                     getPreferences(MODE_PRIVATE).edit().remove("last_book_id").apply()
                                 }
-                                if (latestExport?.path?.startsWith(book.folder.path + File.separator) == true) latestExport = null
                                 if (pendingExportSave?.path?.startsWith(book.folder.path + File.separator) == true) pendingExportSave = null
                                 librarySelection = null
                                 showLibrary()
@@ -4011,6 +4166,7 @@ class MainActivity : Activity() {
             }
             screenMode == "categories" -> leaveCategories()
             screenMode == "statistics_day" -> showStatistics()
+            screenMode == "storage_usage" -> showDataSettings()
             screenMode == "narration_settings" || screenMode == "data_settings" ||
             screenMode == "statistics" || screenMode == "developer_options" -> showSettings()
             screenMode == "settings" -> leaveSettings()

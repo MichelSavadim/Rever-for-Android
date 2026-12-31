@@ -26,10 +26,18 @@ class LibraryLocation(private val context: Context) {
         val uri = selectedUri() ?: return 0L
         if (uri.authority != "com.android.externalstorage.documents" ||
             !uri.lastPathSegment.orEmpty().startsWith("primary:")) return 0L
-        fun size(item: DocumentFile): Long = if (item.isFile) item.length().coerceAtLeast(0L)
-            else item.listFiles().sumOf(::size)
-        return dataDirectory()?.let(::size) ?: 0L
+        return dataDirectory()?.let(::documentSize) ?: 0L
     }
+
+    fun libraryCopyBytes(): Map<String, Long> = synchronized(ReverDataLock.lock) {
+        dataDirectory()?.findFile("library")?.listFiles().orEmpty()
+            .filter { it.isDirectory }
+            .mapNotNull { folder -> folder.name?.let { it to documentSize(folder) } }
+            .toMap()
+    }
+
+    private fun documentSize(item: DocumentFile): Long = if (item.isFile) item.length().coerceAtLeast(0L)
+        else item.listFiles().sumOf(::documentSize)
 
     /** Migrate first, then make the selected tree the persistent source. */
     fun select(uri: Uri) = synchronized(ReverDataLock.lock) {

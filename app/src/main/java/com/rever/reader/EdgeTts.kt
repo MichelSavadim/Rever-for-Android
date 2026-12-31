@@ -51,8 +51,8 @@ object EdgeTts {
 }
 
 object NarrationEngine {
-    fun generate(context: Context, paragraph: Paragraph, output: File, voiceId: String) {
-        val folder = generateSequence(output.parentFile) { it.parentFile }
+    fun generate(context: Context, paragraph: Paragraph, output: File, voiceId: String, bookFolder: File? = null) {
+        val folder = bookFolder ?: generateSequence(output.parentFile) { it.parentFile }
             .firstOrNull { File(it, "document.pdf").isFile }
         val spoken = if (folder == null) paragraph else paragraph.copy(
             text = Pronunciations(folder.parentFile!!).apply(folder, paragraph.text))

@@ -1,3 +1,10 @@
+Rever para Android 1.2.2
+
+• Gere um MP3 único ou guarde os parágrafos para ouvir offline no Rever.
+• Apague a narração offline e os MP3 exportados pela pasta do PDF.
+• A tela de geração acompanha o visual do Rever, com progresso, tempo restante e cancelamento.
+• Uso de armazenamento abre uma tela com o espaço ocupado por cada PDF, do maior para o menor.
+
 Rever para Android 1.2.1
 
 • A atividade dos últimos sete dias abre uma tela por data, com capas, leitura, narração e o progresso feito naquele dia.
